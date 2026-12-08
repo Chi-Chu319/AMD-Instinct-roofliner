@@ -93,7 +93,7 @@ class TestOptimizerAndCLI(unittest.TestCase):
                 sys.executable, "cli.py", "optimize",
                 "-M", "32", "-N", "4096", "-K", "8192",
                 "--a-dtype", "bf16", "--b-dtype", "int4", "--mfma-dtype", "bf16", "--out-dtype", "bf16",
-                "--valu-cycles", "120", "--arch", "gfx942",
+                "--valu-ops-nk", "6", "--arch", "gfx942",
                 "--top-k-configs", "3", "--compact-json", "--format", "json",
             ],
             text=True,

@@ -99,13 +99,27 @@ class TestAnalysisEngine(unittest.TestCase):
         self.assertEqual(rep_swz["lds"]["banks"]["bank_conflict_factor"], 1.0)
         self.assertGreater(rep_raw["lds"]["banks"]["bank_conflict_factor"], 1.0)
 
-    def test_user_valu_cycles_override(self) -> None:
-        cfg = KernelConfig(block_m=128, block_n=128, block_k=128, waves_m=2, waves_n=2)
-        r_low = analyze(ProblemSpec(M=8192, N=8192, K=8192, dtype="fp8", valu_cycles_per_k_tile=20.0), cfg, arch="gfx950")
-        r_high = analyze(ProblemSpec(M=8192, N=8192, K=8192, dtype="fp8", valu_cycles_per_k_tile=2000.0), cfg, arch="gfx950")
-        self.assertEqual(r_low["pipeline"]["valu_source"], "user_input")
-        self.assertEqual(r_high["pipeline"]["dominant_pipe"], "valu")
-        self.assertGreater(r_low["summary"]["estimated_tflops"], r_high["summary"]["estimated_tflops"])
+    def test_tile_responsive_valu_ops_mk_nk_mn(self) -> None:
+        # Weight dequantization on NK tile (6 ops/elem): growing BM hides NK VALU behind MFMA!
+        prob_nk = ProblemSpec(M=4096, N=4096, K=4096, a_dtype="bf16", b_dtype="int4", valu_ops_nk=6.0)
+        r_small_m = analyze(prob_nk, KernelConfig(block_m=32, block_n=128, block_k=64, waves_m=1, waves_n=4), arch="gfx942")
+        r_large_m = analyze(prob_nk, KernelConfig(block_m=128, block_n=128, block_k=64, waves_m=2, waves_n=2, lds_mode="a_only"), arch="gfx942")
+        self.assertEqual(r_small_m["pipeline"]["valu_source"], "per_element_ops")
+        # At BM=32: NK VALU (128*64*6/64 = 768 cyc) dominates MFMA (256 cyc)
+        self.assertEqual(r_small_m["pipeline"]["dominant_pipe"], "valu")
+        # At BM=128 (with B bypassed so 1x dequant): VALU/MFMA ratio drops 4x!
+        self.assertLess(r_large_m["pipeline"]["ratios_to_mfma"]["valu"], r_small_m["pipeline"]["ratios_to_mfma"]["valu"] / 3.0)
+
+        # Activation quant on MK tile & per-K scaling on MN tile respond to BN and BK / waves_k
+        prob_mn = ProblemSpec(M=4096, N=4096, K=4096, dtype="fp8", valu_ops_mk=2.0, valu_ops_mn=4.0)
+        r_k1 = analyze(prob_mn, KernelConfig(block_m=64, block_n=64, block_k=128, waves_m=2, waves_n=2, waves_k=1), arch="gfx950")
+        r_k2 = analyze(prob_mn, KernelConfig(block_m=64, block_n=64, block_k=128, waves_m=2, waves_n=2, waves_k=2), arch="gfx950")
+        # waves_k=2 doubles partial MN accumulator ops
+        self.assertAlmostEqual(
+            r_k2["pipeline"]["valu_breakdown"]["cycles_mn"],
+            2.0 * r_k1["pipeline"]["valu_breakdown"]["cycles_mn"],
+            places=1,
+        )
 
     def test_moe_padding_and_imbalance(self) -> None:
         prob = ProblemSpec(M=128, N=4096, K=4096, dtype="fp8", num_experts=64, top_k=8, load_imbalance=1.25)
@@ -201,7 +215,7 @@ class TestAnalysisEngine(unittest.TestCase):
         # 1. W4A16 on gfx942 (int4 weights dequantized to bf16 MFMA, fp16 output)
         prob_w4a16 = ProblemSpec(
             M=32, N=4096, K=8192, a_dtype="bf16", b_dtype="int4", out_dtype="fp16",
-            valu_cycles_per_k_tile=120.0,
+            valu_ops_nk=6.0,
         )
         cfg = KernelConfig(block_m=32, block_n=128, block_k=64, waves_m=2, waves_n=2, lds_mode="both")
         r_w4a16 = analyze(prob_w4a16, cfg, arch="gfx942")
@@ -213,12 +227,12 @@ class TestAnalysisEngine(unittest.TestCase):
         self.assertEqual(r_w4a16["roofline"]["bytes"]["b_bytes"], 4096 * 8192 * 0.5)
         self.assertEqual(r_w4a16["lds"]["capacity"]["tile_a_bytes"], 32 * 64 * 2.0)
         self.assertEqual(r_w4a16["lds"]["capacity"]["tile_b_bytes"], 128 * 64 * 0.5)
-        self.assertEqual(r_w4a16["pipeline"]["valu_source"], "user_input")
+        self.assertEqual(r_w4a16["pipeline"]["valu_source"], "per_element_ops")
 
         # 2. In-kernel activation quantization on gfx950: bf16 A + fp4 B -> fp4 MFMA, bf16 out
         prob_q = ProblemSpec(
             M=4096, N=4096, K=4096, a_dtype="bf16", b_dtype="fp4", mfma_dtype="fp4", out_dtype="bf16",
-            valu_cycles_per_k_tile=160.0,
+            valu_ops_mk=4.0,
         )
         cfg_q = KernelConfig(block_m=128, block_n=128, block_k=256, waves_m=2, waves_n=2, k_unroll=1)
         r_q = analyze(prob_q, cfg_q, arch="gfx950")

@@ -76,12 +76,29 @@ def analyze_pipeline(
         lds_bw = float(hw_spec["lds"]["bytes_per_cycle_per_cu"])
         lds_cyc += (2.0 * epi_bytes / lds_bw) / k_iters_for_epi
 
-    # 4. VALU cycles per CU per K-tile (user input covers quant/dequant overhead, or analytical fallback)
-    if problem.valu_cycles_per_k_tile is not None:
-        valu_wave = float(problem.valu_cycles_per_k_tile)
-        valu_src = "user_input"
+    # 4. Hot-loop VALU cycles per CU per K-tile (tile-responsive per-element ops across mk, nk, mn)
+    valu_spec = hw_spec.get("valu", {})
+    valu_ops_per_cyc_cu = float(valu_spec.get("ops_per_cycle_per_cu", 64.0))
+    base_valu_wave = float(valu_spec.get("default_overhead_cycles_per_k_tile", 32.0))
+    base_valu_cyc = (wgs_cu * waves_wg * base_valu_wave) / simds_per_cu
+
+    has_user_valu = (problem.valu_ops_mk > 0.0) or (problem.valu_ops_nk > 0.0) or (problem.valu_ops_mn > 0.0)
+    if has_user_valu:
+        # Post-LDS dequant (packed storage < mfma) runs per consumer wave; pre-LDS quant / bypassed LDS runs 1x
+        a_rep = config.waves_n if (a_lds and a_bytes < dt["mfma_bytes"]) else 1
+        b_rep = config.waves_m if (b_lds and b_bytes < dt["mfma_bytes"]) else 1
+        mn_rep = config.waves_k
+
+        ops_mk = a_rep * config.block_m * config.block_k * problem.valu_ops_mk
+        ops_nk = b_rep * config.block_n * config.block_k * problem.valu_ops_nk
+        ops_mn = mn_rep * config.block_m * config.block_n * problem.valu_ops_mn
+
+        valu_cyc_mk = (wgs_cu * ops_mk) / valu_ops_per_cyc_cu
+        valu_cyc_nk = (wgs_cu * ops_nk) / valu_ops_per_cyc_cu
+        valu_cyc_mn = (wgs_cu * ops_mn) / valu_ops_per_cyc_cu
+        valu_cyc = base_valu_cyc + valu_cyc_mk + valu_cyc_nk + valu_cyc_mn
+        valu_src = "per_element_ops"
     else:
-        base = float(hw_spec.get("valu", {}).get("default_overhead_cycles_per_k_tile", 32.0))
         quant_extra = (
             24.0
             if (
@@ -91,9 +108,9 @@ def analyze_pipeline(
             )
             else 0.0
         )
-        valu_wave = base + quant_extra
+        valu_cyc_mk = valu_cyc_nk = valu_cyc_mn = 0.0
+        valu_cyc = (wgs_cu * waves_wg * (base_valu_wave + quant_extra)) / simds_per_cu
         valu_src = "inferred"
-    valu_cyc = (wgs_cu * waves_wg * valu_wave) / simds_per_cu
 
     pipes = {
         "mfma": round(mfma_cyc, 2),
@@ -178,7 +195,16 @@ def analyze_pipeline(
         },
         "ranked_pipes": ranked_pipes,
         "valu_source": valu_src,
-        "valu_cycles_per_wave": valu_wave,
+        "valu_breakdown": {
+            "ops_per_cycle_per_cu": valu_ops_per_cyc_cu,
+            "valu_ops_mk": problem.valu_ops_mk,
+            "valu_ops_nk": problem.valu_ops_nk,
+            "valu_ops_mn": problem.valu_ops_mn,
+            "cycles_base": round(base_valu_cyc, 2),
+            "cycles_mk": round(valu_cyc_mk, 2),
+            "cycles_nk": round(valu_cyc_nk, 2),
+            "cycles_mn": round(valu_cyc_mn, 2),
+        },
         "ratios_to_mfma": ratios_mfma,
         "pipe_share": pipe_share,
         "dominant_pipe": dom_pipe,

@@ -5,7 +5,7 @@
 ## 4-Step Optimization Workflow
 
 1. **Step 1 — Regime Classification**:
-   - Evaluates problem-level Arithmetic Intensity against the GPU's achievable HBM ridge point (`memory_bound`, `balanced`, `compute_bound`), along with MoE active-expert token counts and user-supplied `valu_cycles_per_k_tile` (if provided).
+   - Evaluates problem-level Arithmetic Intensity against the GPU's achievable HBM ridge point (`memory_bound`, `balanced`, `compute_bound`), along with MoE active-expert token counts and user-supplied hot-loop `valu_ops_(mk, nk, mn)`.
 2. **Step 2 — Memory-Bound Strategy** *(when memory-bound or CU-underutilized)*:
    - Expands the **Split-K** search range (`1..16`) to saturate all CUs and HBM channels while penalizing FP32 partial-reduction traffic.
    - Prioritizes small-padding tiles (`block_m` matched to `avg_m_per_active_expert` for MoE/skinny-M), XCD-chunked PID traversal, and L2/L3 hit rate.

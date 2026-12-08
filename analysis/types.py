@@ -28,7 +28,9 @@ class ProblemSpec:
     num_experts: int = 1
     top_k: int = 1
     load_imbalance: float = 1.0
-    valu_cycles_per_k_tile: Optional[float] = None
+    valu_ops_mk: float = 0.0  # Hot-loop VALU ops per element of A (BM x BK) per K-tile
+    valu_ops_nk: float = 0.0  # Hot-loop VALU ops per element of B (BN x BK) per K-tile
+    valu_ops_mn: float = 0.0  # Hot-loop VALU ops per element of C/acc (BM x BN) per K-tile
 
     def __post_init__(self) -> None:
         if self.M <= 0 or self.N <= 0 or self.K <= 0:
@@ -41,8 +43,13 @@ class ProblemSpec:
             )
         if self.load_imbalance < 1.0:
             raise ValueError(f"load_imbalance must be >= 1.0, got {self.load_imbalance}")
-        if self.valu_cycles_per_k_tile is not None and self.valu_cycles_per_k_tile < 0:
-            raise ValueError("valu_cycles_per_k_tile must be >= 0")
+        for name, val in (
+            ("valu_ops_mk", self.valu_ops_mk),
+            ("valu_ops_nk", self.valu_ops_nk),
+            ("valu_ops_mn", self.valu_ops_mn),
+        ):
+            if val < 0:
+                raise ValueError(f"{name} must be >= 0, got {val}")
         # Default a_dtype / b_dtype to dtype when not explicitly specified
         if self.a_dtype is None:
             self.a_dtype = self.dtype
@@ -92,7 +99,9 @@ class ProblemSpec:
             "num_experts",
             "top_k",
             "load_imbalance",
-            "valu_cycles_per_k_tile",
+            "valu_ops_mk",
+            "valu_ops_nk",
+            "valu_ops_mn",
         }
         filtered = {k: v for k, v in data.items() if k in valid_fields}
         return cls(**filtered)

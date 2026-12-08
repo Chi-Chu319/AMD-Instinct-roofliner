@@ -7,7 +7,13 @@ This module computes per-CU execution cycles for all four hardware pipes per K-t
 1. **MFMA (Matrix Core)**: $O(B_M B_N B_K)$ cycles based on the hardware MFMA instruction shape & issue latency.
 2. **VMEM (Unified Compulsory + Duplicated Global Memory)**: Driven by the additive effective bandwidth from `analysis/cache/` (`compulsory HBM + HBM cache spills + L3 hits + L2 hits`).
 3. **DS / LDS**: Driven by `analysis/lds/`, reflecting tile-size stress ($O((B_M + B_N) B_K)$), wave-split read amplification, CDNA4 32-bank write vs. 64-bank read asymmetry, and **automatic bypass (`0` cycles)** when operands have no inter-wave sharing.
-4. **VALU**: Accepts a **user-inputted** `valu_cycles_per_k_tile` (per wave) for fused dequant/scaling/activations in both compute-bound and memory-bound workloads, with an analytical fallback.
+4. **VALU (Tile-Responsive Hot-Loop Model)**:
+   - Hardware peak VALU throughput is **64 32-bit VALU ops/cycle/CU** (4 SIMDs × 16 lanes/cycle on CDNA3 & CDNA4).
+   - Accepts per-element hot-loop VALU op counts across the three tile domains:
+     - `--valu-ops-mk`: ops per element of `BM × BK` A-tile (e.g., activation quant/scale; hidden by growing `block_n`).
+     - `--valu-ops-nk`: ops per element of `BN × BK` B-tile (e.g., weight dequant/unpack; hidden by growing `block_m`).
+     - `--valu-ops-mn`: ops per element of `BM × BN` accumulator tile per K-tile (e.g., per-K block scaling; hidden by growing `block_k`).
+   - Automatically accounts for per-wave dequantization replication when a packed operand is read out of LDS (`waves_m×` for B, `waves_n×` for A) and `waves_k×` for partial MN accumulators.
 
 ## Sorted Percentage Breakdown & HipKittens Scheduling Rule
 

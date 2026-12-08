@@ -179,7 +179,11 @@ def optimize(
         "ridge_hbm_achievable": probe_roof["ridge_points"]["hbm_achievable"],
         "ideal_roofline_tflops": probe_roof["ideal_roofline"]["roofline_tflops"],
         "ideal_roofline_time_us": probe_roof["ideal_roofline"]["roofline_time_us"],
-        "valu_cycles_input": problem.valu_cycles_per_k_tile,
+        "valu_ops_per_elem": {
+            "mk": problem.valu_ops_mk,
+            "nk": problem.valu_ops_nk,
+            "mn": problem.valu_ops_mn,
+        },
     }
 
     # Step 2 & 3: Regime-guided search consuming analysis JSON outputs
