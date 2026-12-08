@@ -1,3 +1,3 @@
-from specs.loader import get_dtype_spec, list_specs, load_spec
+from specs.loader import get_dtype_spec, get_storage_bytes, list_specs, load_spec, resolve_problem_dtypes
 
-__all__ = ["list_specs", "load_spec", "get_dtype_spec"]
+__all__ = ["list_specs", "load_spec", "get_dtype_spec", "get_storage_bytes", "resolve_problem_dtypes"]

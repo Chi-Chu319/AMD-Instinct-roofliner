@@ -18,8 +18,16 @@ def _add_problem_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-M", "--M", type=int, required=True, help="Rows of A (or num_tokens in MoE mode)")
     parser.add_argument("-N", "--N", type=int, required=True, help="Columns of B")
     parser.add_argument("-K", "--K", type=int, required=True, help="Reduction dimension K")
-    parser.add_argument("--dtype", type=str, default="bf16", help="Input dtype (fp4, fp6, fp8, bf16, fp16, fp32, ...)")
-    parser.add_argument("--out-dtype", type=str, default=None, help="Optional output dtype")
+    parser.add_argument("--dtype", type=str, default="bf16", help="Default dtype for A, B, MFMA (when homogeneous)")
+    parser.add_argument("--a-dtype", type=str, default=None, help="Input storage dtype for A (overrides --dtype)")
+    parser.add_argument("--b-dtype", type=str, default=None, help="Input storage dtype for B (overrides --dtype)")
+    parser.add_argument(
+        "--mfma-dtype",
+        type=str,
+        default=None,
+        help="MFMA compute dtype (for mixed-precision / in-kernel quant-dequant; defaults to wider of A/B)",
+    )
+    parser.add_argument("--out-dtype", type=str, default=None, help="Output storage dtype for C")
     parser.add_argument("--arch", type=str, default="gfx950", help="Target hardware spec name or JSON path")
     parser.add_argument("-E", "--num-experts", type=int, default=1, help="MoE expert count (>1 enables MoE mode)")
     parser.add_argument("--top-k", type=int, default=1, help="MoE top-k routed experts per token")
@@ -34,6 +42,9 @@ def _problem_from_args(args: argparse.Namespace) -> ProblemSpec:
         N=args.N,
         K=args.K,
         dtype=args.dtype,
+        a_dtype=args.a_dtype,
+        b_dtype=args.b_dtype,
+        mfma_dtype=args.mfma_dtype,
         out_dtype=args.out_dtype,
         num_experts=args.num_experts,
         top_k=args.top_k,

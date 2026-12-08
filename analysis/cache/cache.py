@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from analysis.types import KernelConfig, ProblemSpec
-from specs.loader import get_dtype_spec
+from specs.loader import resolve_problem_dtypes
 from utils import cdiv, clamp
 
 
@@ -65,7 +65,9 @@ def analyze_cache(
     wg_report: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Model compulsory HBM + duplicated (L2 / L3 / HBM-spill) traffic & HipKittens (W, C) swizzle."""
-    in_bytes = float(get_dtype_spec(hw_spec, problem.dtype)["bytes"])
+    dt = resolve_problem_dtypes(problem, hw_spec)
+    a_bytes = dt["a_bytes"]
+    b_bytes = dt["b_bytes"]
     num_xcds = int(hw_spec["num_xcds"])
     cus_per_xcd = int(hw_spec.get("cus_per_xcd", int(hw_spec["num_cus"]) // num_xcds))
     cache = hw_spec["cache"]
@@ -104,18 +106,18 @@ def analyze_cache(
         num_xcds,
     )
 
-    # 1. Per-XCD L2 working set (using masked effective tile rows/cols for A and B)
+    # 1. Per-XCD L2 working set (using masked effective tile rows/cols and per-operand storage bytes)
     eff_bm = avg_m / num_pid_m
     eff_bn = problem.N / num_pid_n
     k_win = config.block_k * max(1, config.num_stages)
-    l2_ws_xcd = (g_m * eff_bm + g_n * eff_bn) * k_win * in_bytes * exp_concurrent_xcd
+    l2_ws_xcd = (g_m * eff_bm * a_bytes + g_n * eff_bn * b_bytes) * k_win * exp_concurrent_xcd
     l2_fit = min(1.0, l2_xcd / l2_ws_xcd) if l2_ws_xcd > 0 else 1.0
     sk_pen = 1.0 / (1.0 + 0.15 * (config.ksplit - 1)) if config.ksplit > 1 else 1.0
 
     # 2. Separate A and B compulsory + duplicated pools
     # --- Pool A (Activations): unique M tokens compulsory; shared across top_k experts & num_pid_n ---
-    a_compulsory = problem.M * problem.K * in_bytes
-    a_wg_vmem = num_pid_n * problem.total_routed_tokens * problem.K * in_bytes
+    a_compulsory = problem.M * problem.K * a_bytes
+    a_wg_vmem = num_pid_n * problem.total_routed_tokens * problem.K * a_bytes
     a_dup = max(0.0, a_wg_vmem - a_compulsory)
 
     # Intra-XCD L2 reuse of A comes from g_n N-tiles sharing the same A rows
@@ -130,7 +132,7 @@ def analyze_cache(
     # --- Pool B (Weights): independent B_e per active expert; reused ONLY across intra-expert M-tiles ---
     # When num_pid_m == 1 (decode MoE / skinny-M), b_dup == 0 -> 100% compulsory HBM, 0% reuse pool!
     # When num_pid_m > 1 (sorted long-context MoE / dense GEMM), B naturally enters the L2/L3 reuse pool.
-    b_compulsory = active_experts * problem.N * problem.K * in_bytes
+    b_compulsory = active_experts * problem.N * problem.K * b_bytes
     b_wg_vmem = num_pid_m * b_compulsory
     b_dup = max(0.0, b_wg_vmem - b_compulsory)
 

@@ -88,6 +88,12 @@ python3 cli.py optimize -M 16384 -N 16384 -K 16384 --dtype fp4 --arch gfx950
 python3 cli.py optimize -M 32 -N 8192 -K 8192 --dtype bf16 --arch gfx942 --valu-cycles 80
 ```
 
+### Optimize a mixed-precision W4A16 GEMM (in-kernel dequant with custom VALU cycles)
+```bash
+python3 cli.py optimize -M 32 -N 4096 -K 8192 --a-dtype bf16 --b-dtype int4 \
+  --mfma-dtype bf16 --out-dtype bf16 --valu-cycles 120 --arch gfx942
+```
+
 ### Optimize an MoE workload (`E=64`, `top_k=8`)
 ```bash
 python3 cli.py optimize -M 256 -N 4096 -K 4096 --dtype fp8 --arch gfx950 -E 64 --top-k 8

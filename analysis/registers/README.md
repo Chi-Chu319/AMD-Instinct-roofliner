@@ -16,7 +16,7 @@ This module models the CDNA3 (`gfx942`) and CDNA4 (`gfx950`) register file at th
    - Example: $256 \times 256$ tile with $2\times 2 = 4$ waves/WG → each wave owns $128 \times 128$ FP32 accumulators = **256 AGPRs** (hits the per-wave cap!).
 
 2. **A & B Operand VGPRs**:
-   - Each wave holds operand fragments for the MFMA instruction's $K$-slice (`mfma.k`), multiplied by `2` when register double-buffering (`k_unroll >= 2`) overlaps LDS loads with MFMA execution.
+   - Each wave holds operand fragments for the MFMA instruction's $K$-slice (`mfma.k`), sized at **`max(a_bytes, mfma_bytes)`** for A and **`max(b_bytes, mfma_bytes)`** for B (covering peak register usage for both in-kernel dequantization and in-kernel quantization), multiplied by `2` when register double-buffering (`k_unroll >= 2`) overlaps LDS loads with MFMA execution.
 
 3. **Global-to-LDS Staging VGPRs**:
    - **Without `direct_to_lds`**: VMEM loads land in VGPRs before `ds_write`, adding $\lceil \frac{(B_M + B_N) B_K b_{\text{in}}}{256 \cdot W} \rceil$ VGPRs per wave — often causing register spills for large tiles.

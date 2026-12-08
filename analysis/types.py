@@ -21,6 +21,9 @@ class ProblemSpec:
     N: int
     K: int
     dtype: str = "bf16"
+    a_dtype: Optional[str] = None
+    b_dtype: Optional[str] = None
+    mfma_dtype: Optional[str] = None
     out_dtype: Optional[str] = None
     num_experts: int = 1
     top_k: int = 1
@@ -40,6 +43,11 @@ class ProblemSpec:
             raise ValueError(f"load_imbalance must be >= 1.0, got {self.load_imbalance}")
         if self.valu_cycles_per_k_tile is not None and self.valu_cycles_per_k_tile < 0:
             raise ValueError("valu_cycles_per_k_tile must be >= 0")
+        # Default a_dtype / b_dtype to dtype when not explicitly specified
+        if self.a_dtype is None:
+            self.a_dtype = self.dtype
+        if self.b_dtype is None:
+            self.b_dtype = self.dtype
 
     @property
     def is_moe(self) -> bool:
@@ -77,6 +85,9 @@ class ProblemSpec:
             "N",
             "K",
             "dtype",
+            "a_dtype",
+            "b_dtype",
+            "mfma_dtype",
             "out_dtype",
             "num_experts",
             "top_k",

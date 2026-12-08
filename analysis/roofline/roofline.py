@@ -5,16 +5,8 @@ from __future__ import annotations
 from typing import Any, Dict
 
 from analysis.types import KernelConfig, ProblemSpec
-from specs.loader import get_dtype_spec
+from specs.loader import resolve_problem_dtypes
 from utils import cdiv
-
-
-def _resolve_output_bytes(
-    problem: ProblemSpec, hw_spec: Dict[str, Any], in_bytes: float
-) -> float:
-    if problem.out_dtype:
-        return float(get_dtype_spec(hw_spec, problem.out_dtype)["bytes"])
-    return 2.0 if in_bytes < 2.0 else float(in_bytes)
 
 
 def analyze_roofline(
@@ -23,10 +15,12 @@ def analyze_roofline(
     hw_spec: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Compute problem-level & tile-level roofline metrics and regime classification."""
-    dtype_spec = get_dtype_spec(hw_spec, problem.dtype)
-    in_bytes = float(dtype_spec["bytes"])
-    acc_bytes = float(dtype_spec["acc_bytes"])
-    out_bytes = _resolve_output_bytes(problem, hw_spec, in_bytes)
+    dt = resolve_problem_dtypes(problem, hw_spec)
+    a_bytes = dt["a_bytes"]
+    b_bytes = dt["b_bytes"]
+    acc_bytes = dt["acc_bytes"]
+    out_bytes = dt["out_bytes"]
+    dtype_spec = dt["mfma_spec"]
 
     peak_tflops = float(dtype_spec["tflops"])
     mfma_ratio = float(hw_spec.get("compute", {}).get("achievable_mfma_ratio", 0.85))
@@ -49,10 +43,10 @@ def analyze_roofline(
 
     # Ideal compulsory HBM bytes: unique input tokens M (reused across top_k experts in cache)
     # + independent weight matrix per active expert + routed outputs
-    a_bytes = problem.M * problem.K * in_bytes
-    b_bytes = active_experts * problem.N * problem.K * in_bytes
-    c_bytes = routed_tokens * problem.N * out_bytes
-    ideal_total_bytes = a_bytes + b_bytes + c_bytes
+    a_total_bytes = problem.M * problem.K * a_bytes
+    b_total_bytes = active_experts * problem.N * problem.K * b_bytes
+    c_total_bytes = routed_tokens * problem.N * out_bytes
+    ideal_total_bytes = a_total_bytes + b_total_bytes + c_total_bytes
 
     splitk_extra_bytes = (
         (config.ksplit * acc_bytes + out_bytes) * routed_tokens * problem.N
@@ -64,7 +58,7 @@ def analyze_roofline(
     ai_problem_splitk = total_flops / (ideal_total_bytes + splitk_extra_bytes)
 
     tile_flops = 2.0 * config.block_m * config.block_n * config.block_k
-    tile_bytes = (config.block_m + config.block_n) * config.block_k * in_bytes
+    tile_bytes = (config.block_m * a_bytes + config.block_n * b_bytes) * config.block_k
     ai_tile = tile_flops / tile_bytes
 
     avg_m = problem.avg_m_per_active_expert
@@ -103,15 +97,22 @@ def analyze_roofline(
         "tile_regime": tile_regime,
         "cu_underutilized": cu_underutilized,
         "is_moe": problem.is_moe,
-        "dtype": problem.dtype,
-        "in_bytes": in_bytes,
-        "out_bytes": out_bytes,
+        "dtype": dt["mfma_dtype"],
+        "a_dtype": dt["a_dtype"],
+        "b_dtype": dt["b_dtype"],
+        "mfma_dtype": dt["mfma_dtype"],
+        "out_dtype": dt["out_dtype"],
+        "is_mixed_precision": dt["is_mixed_precision"],
+        "a_bytes_per_elem": a_bytes,
+        "b_bytes_per_elem": b_bytes,
+        "mfma_bytes_per_elem": dt["mfma_bytes"],
+        "out_bytes_per_elem": out_bytes,
         "acc_bytes": acc_bytes,
         "total_flops": total_flops,
         "bytes": {
-            "a_bytes": a_bytes,
-            "b_bytes": b_bytes,
-            "c_bytes": c_bytes,
+            "a_bytes": a_total_bytes,
+            "b_bytes": b_total_bytes,
+            "c_bytes": c_total_bytes,
             "ideal_total_bytes": ideal_total_bytes,
             "splitk_extra_bytes": splitk_extra_bytes,
         },

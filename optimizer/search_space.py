@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Tuple
 
 from analysis.types import KernelConfig, ProblemSpec
-from specs.loader import get_dtype_spec
+from specs.loader import resolve_problem_dtypes
 from utils import cdiv
 
 
@@ -81,9 +81,11 @@ def generate_coarse_candidates(
     problem_regime: str,
 ) -> List[KernelConfig]:
     """Generate pruned Phase-A candidate configs covering tiles, waves, occupancy, Split-K."""
-    dtype_spec = get_dtype_spec(hw_spec, problem.dtype)
-    in_bytes = float(dtype_spec["bytes"])
-    acc_bytes = float(dtype_spec["acc_bytes"])
+    dt = resolve_problem_dtypes(problem, hw_spec)
+    dtype_spec = dt["mfma_spec"]
+    a_bytes = dt["a_bytes"]
+    b_bytes = dt["b_bytes"]
+    acc_bytes = dt["acc_bytes"]
     min_mfma_m = min(c["m"] for c in dtype_spec["mfma"])
     min_mfma_n = min(c["n"] for c in dtype_spec["mfma"])
     lds_size = int(hw_spec["lds"]["size_bytes"])
@@ -102,12 +104,11 @@ def generate_coarse_candidates(
             if not splits:
                 continue
             for bk in bks:
-                full_stage_bytes = (bm + bn) * bk * in_bytes
                 ksplits = _candidate_ksplits(problem, bm, bn, bk, num_cus, problem_regime)
                 for wm, wn in splits:
                     waves = wm * wn
-                    # Account for automatic LDS bypass when waves_m == 1 or waves_n == 1
-                    stage_bytes = (bm * bk * in_bytes if wn > 1 else 0.0) + (bn * bk * in_bytes if wm > 1 else 0.0)
+                    # Account for automatic LDS bypass and separate A/B storage bytes
+                    stage_bytes = (bm * bk * a_bytes if wn > 1 else 0.0) + (bn * bk * b_bytes if wm > 1 else 0.0)
                     if stage_bytes > lds_size:
                         continue
                     max_by_lds = int(lds_size // stage_bytes) if stage_bytes > 0 else 4
@@ -143,14 +144,15 @@ def generate_coarse_candidates(
 def generate_refined_candidates(
     base: KernelConfig,
     hw_spec: Dict[str, Any],
-    dtype_bytes: float,
+    a_bytes: float,
+    b_bytes: float,
 ) -> List[KernelConfig]:
     """Generate Phase-B pipeline, LDS-bypass, and HipKittens (W, C) cache refinements."""
     lds_size = int(hw_spec["lds"]["size_bytes"])
     a_lds, b_lds, _ = base.resolve_lds_operands()
     stage_bytes = (
-        (base.block_m * base.block_k * dtype_bytes if a_lds else 0.0)
-        + (base.block_n * base.block_k * dtype_bytes if b_lds else 0.0)
+        (base.block_m * base.block_k * a_bytes if a_lds else 0.0)
+        + (base.block_n * base.block_k * b_bytes if b_lds else 0.0)
     )
     max_stages = (
         min(4, int(lds_size // max(1.0, stage_bytes * base.wgs_per_cu)))

@@ -197,6 +197,40 @@ class TestAnalysisEngine(unittest.TestCase):
         self.assertTrue(pools_lc["b"]["in_reuse_pool"])
         self.assertGreater(pools_lc["b"]["l2_hit_bytes"], 0.0)
 
+    def test_mixed_precision_w4a16_and_in_kernel_quant(self) -> None:
+        # 1. W4A16 on gfx942 (int4 weights dequantized to bf16 MFMA, fp16 output)
+        prob_w4a16 = ProblemSpec(
+            M=32, N=4096, K=8192, a_dtype="bf16", b_dtype="int4", out_dtype="fp16",
+            valu_cycles_per_k_tile=120.0,
+        )
+        cfg = KernelConfig(block_m=32, block_n=128, block_k=64, waves_m=2, waves_n=2, lds_mode="both")
+        r_w4a16 = analyze(prob_w4a16, cfg, arch="gfx942")
+        self.assertTrue(r_w4a16["summary"]["feasible"])
+        self.assertTrue(r_w4a16["roofline"]["is_mixed_precision"])
+        self.assertEqual(r_w4a16["roofline"]["mfma_dtype"], "bf16")
+        self.assertEqual(r_w4a16["roofline"]["out_dtype"], "fp16")
+        # B storage bytes = 0.5B/elem (4x smaller than bf16), A = 2B/elem
+        self.assertEqual(r_w4a16["roofline"]["bytes"]["b_bytes"], 4096 * 8192 * 0.5)
+        self.assertEqual(r_w4a16["lds"]["capacity"]["tile_a_bytes"], 32 * 64 * 2.0)
+        self.assertEqual(r_w4a16["lds"]["capacity"]["tile_b_bytes"], 128 * 64 * 0.5)
+        self.assertEqual(r_w4a16["pipeline"]["valu_source"], "user_input")
+
+        # 2. In-kernel activation quantization on gfx950: bf16 A + fp4 B -> fp4 MFMA, bf16 out
+        prob_q = ProblemSpec(
+            M=4096, N=4096, K=4096, a_dtype="bf16", b_dtype="fp4", mfma_dtype="fp4", out_dtype="bf16",
+            valu_cycles_per_k_tile=160.0,
+        )
+        cfg_q = KernelConfig(block_m=128, block_n=128, block_k=256, waves_m=2, waves_n=2, k_unroll=1)
+        r_q = analyze(prob_q, cfg_q, arch="gfx950")
+        self.assertTrue(r_q["summary"]["feasible"])
+        self.assertEqual(r_q["roofline"]["mfma_dtype"], "fp4")
+        self.assertEqual(r_q["roofline"]["hardware_ceilings"]["peak_tflops"], 10000.0)
+        self.assertEqual(r_q["cache"]["operand_pools"]["a"]["compulsory_bytes"], 4096 * 4096 * 2.0)
+        self.assertEqual(r_q["cache"]["operand_pools"]["b"]["compulsory_bytes"], 4096 * 4096 * 0.5)
+        # Operand VGPRs use max(a_bytes, mfma_bytes) for A (2B > 0.5B) and max(b_bytes, mfma_bytes) for B (0.5B)
+        # -> A uses 4x as many operand VGPRs as B for a square 64x64 wave tile!
+        self.assertEqual(r_q["registers"]["per_wave"]["vgprs_a_operand"], 4 * r_q["registers"]["per_wave"]["vgprs_b_operand"])
+
 
 if __name__ == "__main__":
     unittest.main()

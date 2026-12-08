@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from analysis.types import KernelConfig, ProblemSpec
-from specs.loader import get_dtype_spec
+from specs.loader import resolve_problem_dtypes
 from utils import cdiv
 
 
@@ -19,7 +19,9 @@ def analyze_pipeline(
     wg_report: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Compute per-CU cycles for MFMA, VMEM, LDS, and VALU pipes and overlap balance."""
-    in_bytes = float(get_dtype_spec(hw_spec, problem.dtype)["bytes"])
+    dt = resolve_problem_dtypes(problem, hw_spec)
+    a_bytes = dt["a_bytes"]
+    b_bytes = dt["b_bytes"]
     num_cus = int(hw_spec["num_cus"])
     simds_per_cu = int(hw_spec["simds_per_cu"])
     clock_ghz = float(hw_spec["clock_ghz"])
@@ -34,26 +36,35 @@ def analyze_pipeline(
     mfmas_wave = (wave_m / mfma["m"]) * (wave_n / mfma["n"]) * (config.block_k / mfma["k"])
     mfma_cyc = (wgs_cu * waves_wg * mfmas_wave * mfma["cycles"]) / simds_per_cu
 
-    # 2. VMEM cycles per CU per K-tile (masked valid rows/cols: masked-out rows don't fetch from HBM)
+    # 2. VMEM cycles per CU per K-tile (masked valid rows/cols with per-operand storage bytes)
     eff_bw = float(cache_report["memory_hierarchy"]["effective_bw_bytes_per_sec"])
     cu_b_per_cyc = (eff_bw / num_cus) / (clock_ghz * 1e9)
     num_pid_m = int(wg_report["grid"]["num_pid_m"])
     num_pid_n = int(wg_report["grid"]["num_pid_n"])
     eff_bm = problem.avg_m_per_active_expert / max(1, num_pid_m)
     eff_bn = problem.N / max(1, num_pid_n)
-    cu_vmem_bytes = wgs_cu * (eff_bm + eff_bn) * config.block_k * in_bytes
+    cu_vmem_bytes = wgs_cu * (eff_bm * a_bytes + eff_bn * b_bytes) * config.block_k
     vmem_cyc = cu_vmem_bytes / cu_b_per_cyc if cu_b_per_cyc > 0 else 0.0
 
     # 3. LDS cycles per CU per K-tile
     lds_cyc = float(lds_report["traffic_per_k_tile"]["total_cycles_per_cu"])
 
-    # 4. VALU cycles per CU per K-tile (user input or analytical fallback)
+    # 4. VALU cycles per CU per K-tile (user input covers quant/dequant overhead, or analytical fallback)
     if problem.valu_cycles_per_k_tile is not None:
         valu_wave = float(problem.valu_cycles_per_k_tile)
         valu_src = "user_input"
     else:
         base = float(hw_spec.get("valu", {}).get("default_overhead_cycles_per_k_tile", 32.0))
-        valu_wave = base + (24.0 if problem.dtype in ("fp4", "fp6", "int4") else 0.0)
+        quant_extra = (
+            24.0
+            if (
+                dt["is_mixed_precision"]
+                or dt["a_dtype"] in ("fp4", "fp6", "int4")
+                or dt["b_dtype"] in ("fp4", "fp6", "int4")
+            )
+            else 0.0
+        )
+        valu_wave = base + quant_extra
         valu_src = "inferred"
     valu_cyc = (wgs_cu * waves_wg * valu_wave) / simds_per_cu
 

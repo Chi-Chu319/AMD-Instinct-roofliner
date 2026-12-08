@@ -11,7 +11,7 @@ from optimizer.search_space import (
     generate_coarse_candidates,
     generate_refined_candidates,
 )
-from specs.loader import get_dtype_spec, load_spec
+from specs.loader import load_spec, resolve_problem_dtypes
 
 
 def _score_report(report: Dict[str, Any], problem_regime: str) -> float:
@@ -148,7 +148,8 @@ def optimize(
 ) -> Dict[str, Any]:
     """Run the 4-step regime-guided multi-factor optimizer using analysis JSON."""
     spec = hw_spec if hw_spec is not None else load_spec(arch)
-    dtype_spec = get_dtype_spec(spec, problem.dtype)
+    dt = resolve_problem_dtypes(problem, spec)
+    dtype_spec = dt["mfma_spec"]
 
     # Step 1: Problem-level regime classification
     probe_cfg = KernelConfig(block_m=128, block_n=128, block_k=max(c["k"] for c in dtype_spec["mfma"]))
@@ -161,6 +162,11 @@ def optimize(
         "num_experts": problem.num_experts,
         "top_k": problem.top_k,
         "avg_m_per_active_expert": round(problem.avg_m_per_active_expert, 2),
+        "a_dtype": dt["a_dtype"],
+        "b_dtype": dt["b_dtype"],
+        "mfma_dtype": dt["mfma_dtype"],
+        "out_dtype": dt["out_dtype"],
+        "is_mixed_precision": dt["is_mixed_precision"],
         "problem_ai": probe_roof["arithmetic_intensity"]["problem_flops_per_byte"],
         "ridge_hbm_achievable": probe_roof["ridge_points"]["hbm_achievable"],
         "ideal_roofline_tflops": probe_roof["ideal_roofline"]["roofline_tflops"],
@@ -188,9 +194,9 @@ def optimize(
                 break
 
     refined_scored: List[Tuple[float, Dict[str, Any]]] = []
-    in_bytes = float(dtype_spec["bytes"])
+    a_bytes, b_bytes = dt["a_bytes"], dt["b_bytes"]
     for seed in seeds:
-        for rcfg in generate_refined_candidates(seed, spec, in_bytes):
+        for rcfg in generate_refined_candidates(seed, spec, a_bytes, b_bytes):
             rep = analyze(problem, rcfg, hw_spec=spec)
             if rep["summary"]["feasible"]:
                 refined_scored.append((_score_report(rep, regime), rep))

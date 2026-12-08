@@ -6,7 +6,7 @@ import math
 from typing import Any, Dict, List
 
 from analysis.types import KernelConfig, ProblemSpec
-from specs.loader import get_dtype_spec
+from specs.loader import resolve_problem_dtypes
 
 
 def _estimate_bank_conflict_factor(
@@ -35,7 +35,9 @@ def analyze_lds(
     hw_spec: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Compute selective-LDS footprint, occupancy cap, bank conflicts, and DS cycles."""
-    in_bytes = float(get_dtype_spec(hw_spec, problem.dtype)["bytes"])
+    dt = resolve_problem_dtypes(problem, hw_spec)
+    a_bytes = dt["a_bytes"]
+    b_bytes = dt["b_bytes"]
     lds = hw_spec["lds"]
     lds_size = int(lds["size_bytes"])
     read_banks = int(lds.get("read_banks", lds["banks"]))
@@ -47,9 +49,10 @@ def analyze_lds(
     supports_d2lds = bool(lds.get("supports_direct_to_lds", False))
     max_wgs_hw = int(hw_spec["registers"]["max_wgs_per_cu"])
 
+    # Operands are stored in LDS in their compact storage dtype (quant/dequant happens in VGPRs)
     a_lds, b_lds, resolved_mode = config.resolve_lds_operands()
-    tile_a = config.block_m * config.block_k * in_bytes if a_lds else 0.0
-    tile_b = config.block_n * config.block_k * in_bytes if b_lds else 0.0
+    tile_a = config.block_m * config.block_k * a_bytes if a_lds else 0.0
+    tile_b = config.block_n * config.block_k * b_bytes if b_lds else 0.0
     stage_bytes = tile_a + tile_b
 
     if stage_bytes == 0.0:
@@ -65,8 +68,13 @@ def analyze_lds(
         lds_util = cu_lds / lds_size if lds_size > 0 else 0.0
         feasible = (wg_lds <= lds_size) and (max_wgs_cu >= config.wgs_per_cu)
 
-        conflict = _estimate_bank_conflict_factor(
-            config.block_k, in_bytes, read_banks, bank_width, config.lds_swizzle
+        conflict = max(
+            _estimate_bank_conflict_factor(config.block_k, a_bytes, read_banks, bank_width, config.lds_swizzle)
+            if a_lds
+            else 1.0,
+            _estimate_bank_conflict_factor(config.block_k, b_bytes, read_banks, bank_width, config.lds_swizzle)
+            if b_lds
+            else 1.0,
         )
         write_bytes = stage_bytes
         read_a = tile_a * config.waves_n

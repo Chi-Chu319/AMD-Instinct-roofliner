@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from analysis.types import KernelConfig, ProblemSpec
-from specs.loader import get_dtype_spec
+from specs.loader import resolve_problem_dtypes
 from utils import align_up, cdiv
 
 
@@ -52,9 +52,12 @@ def analyze_registers(
     hw_spec: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Model CDNA3/CDNA4 AGPR accumulators, operand/staging VGPRs, and occupancy."""
-    dtype_spec = get_dtype_spec(hw_spec, problem.dtype)
-    in_bytes = float(dtype_spec["bytes"])
-    acc_bytes = float(dtype_spec["acc_bytes"])
+    dt = resolve_problem_dtypes(problem, hw_spec)
+    dtype_spec = dt["mfma_spec"]
+    a_bytes = dt["a_bytes"]
+    b_bytes = dt["b_bytes"]
+    mfma_bytes = dt["mfma_bytes"]
+    acc_bytes = dt["acc_bytes"]
 
     wave_size = int(hw_spec["wavefront_size"])
     simds_per_cu = int(hw_spec["simds_per_cu"])
@@ -72,23 +75,33 @@ def analyze_registers(
     bytes_per_reg = wave_size * 4  # 256 B per VGPR/AGPR across 64 lanes
 
     agprs = align_up(cdiv(wave_m * wave_n * acc_bytes, bytes_per_reg), gran)
+    # Peak operand VGPRs hold max(input_storage_bytes, mfma_bytes) to cover both
+    # in-kernel dequantization (mfma > input) and in-kernel quantization (input > mfma)
     reg_bufs = 2 if config.k_unroll >= 2 else 1
-    a_vgprs = cdiv(wave_m * mfma["k"] * in_bytes, bytes_per_reg) * reg_bufs
-    b_vgprs = cdiv(wave_n * mfma["k"] * in_bytes, bytes_per_reg) * reg_bufs
+    a_reg_bytes = max(a_bytes, mfma_bytes)
+    b_reg_bytes = max(b_bytes, mfma_bytes)
+    a_vgprs = cdiv(wave_m * mfma["k"] * a_reg_bytes, bytes_per_reg) * reg_bufs
+    b_vgprs = cdiv(wave_n * mfma["k"] * b_reg_bytes, bytes_per_reg) * reg_bufs
 
-    # 3. Global->LDS staging VGPRs (only needed for operands routed through LDS when direct_to_lds is off)
+    # 3. Global->LDS staging VGPRs (uses compact storage dtypes a_bytes / b_bytes when direct_to_lds is off)
     a_lds, b_lds, _ = config.resolve_lds_operands()
     d2lds = bool(config.direct_to_lds and hw_spec["lds"].get("supports_direct_to_lds", False))
     if d2lds or (not a_lds and not b_lds):
         staging_vgprs = 0
     else:
         lds_stage_bytes = (
-            (config.block_m * config.block_k * in_bytes if a_lds else 0.0)
-            + (config.block_n * config.block_k * in_bytes if b_lds else 0.0)
+            (config.block_m * config.block_k * a_bytes if a_lds else 0.0)
+            + (config.block_n * config.block_k * b_bytes if b_lds else 0.0)
         )
         staging_vgprs = cdiv(lds_stage_bytes / config.waves_per_wg, bytes_per_reg)
 
-    misc_vgprs = 20 + (8 if problem.dtype in ("fp4", "fp6", "int4") else 0)
+    # Extra VGPR headroom for scale factors / in-kernel quant-dequant temporaries
+    needs_scales = (
+        dt["is_mixed_precision"]
+        or dt["a_dtype"] in ("fp4", "fp6", "int4")
+        or dt["b_dtype"] in ("fp4", "fp6", "int4")
+    )
+    misc_vgprs = 20 + (8 if needs_scales else 0)
     vgprs = align_up(a_vgprs + b_vgprs + staging_vgprs + misc_vgprs, gran)
 
     total_regs = (vgprs + agprs) if unified_pool else max(vgprs, agprs)

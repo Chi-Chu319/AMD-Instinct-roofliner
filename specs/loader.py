@@ -103,16 +103,85 @@ def load_spec(arch: str, specs_dir: Optional[str] = None) -> Dict[str, Any]:
     return data
 
 
+STORAGE_DTYPE_BYTES: Dict[str, float] = {
+    "fp64": 8.0,
+    "fp32": 4.0,
+    "tf32": 4.0,
+    "int32": 4.0,
+    "fp16": 2.0,
+    "bf16": 2.0,
+    "int16": 2.0,
+    "fp8": 1.0,
+    "int8": 1.0,
+    "fp6": 0.75,
+    "fp4": 0.5,
+    "int4": 0.5,
+}
+
+
+def get_storage_bytes(dtype: str, hw_spec: Optional[Dict[str, Any]] = None) -> float:
+    """Return storage bytes per element for an input/output dtype."""
+    if hw_spec and dtype in hw_spec.get("dtypes", {}):
+        return float(hw_spec["dtypes"][dtype]["bytes"])
+    if dtype in STORAGE_DTYPE_BYTES:
+        return STORAGE_DTYPE_BYTES[dtype]
+    supported = ", ".join(sorted(STORAGE_DTYPE_BYTES.keys()))
+    raise ValueError(f"Unknown storage dtype '{dtype}'. Known dtypes: [{supported}]")
+
+
 def get_dtype_spec(hw_spec: Dict[str, Any], dtype: str) -> Dict[str, Any]:
-    """Return dtype capability dict from a loaded hardware spec."""
+    """Return MFMA dtype capability dict from a loaded hardware spec."""
     dtypes = hw_spec["dtypes"]
     if dtype not in dtypes:
         supported = ", ".join(sorted(dtypes.keys()))
         raise ValueError(
-            f"Unsupported dtype '{dtype}' for arch '{hw_spec['name']}'. "
-            f"Supported dtypes: [{supported}]"
+            f"Unsupported MFMA dtype '{dtype}' for arch '{hw_spec['name']}'. "
+            f"Supported MFMA dtypes: [{supported}]"
         )
     spec = dict(dtypes[dtype])
     if "tflops" not in spec and "tops" in spec:
         spec["tflops"] = spec["tops"]
     return spec
+
+
+def resolve_problem_dtypes(problem: Any, hw_spec: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve (a_dtype, b_dtype, mfma_dtype, out_dtype) and byte sizes for a ProblemSpec."""
+    a_dtype = problem.a_dtype or problem.dtype
+    b_dtype = problem.b_dtype or problem.dtype
+    a_bytes = get_storage_bytes(a_dtype, hw_spec)
+    b_bytes = get_storage_bytes(b_dtype, hw_spec)
+
+    if problem.mfma_dtype:
+        mfma_dtype = problem.mfma_dtype
+    elif a_dtype == b_dtype:
+        mfma_dtype = a_dtype
+    else:
+        # Default to the wider operand when A and B differ (e.g., W4A16 -> bf16, W4A8 -> fp8)
+        mfma_dtype = a_dtype if a_bytes >= b_bytes else b_dtype
+
+    mfma_spec = get_dtype_spec(hw_spec, mfma_dtype)
+    mfma_bytes = float(mfma_spec["bytes"])
+    acc_bytes = float(mfma_spec["acc_bytes"])
+
+    if problem.out_dtype:
+        out_dtype = problem.out_dtype
+    elif mfma_bytes < 2.0:
+        out_dtype = "bf16"
+    else:
+        out_dtype = mfma_dtype
+    out_bytes = get_storage_bytes(out_dtype, hw_spec)
+
+    is_mixed = (a_dtype != b_dtype) or (a_dtype != mfma_dtype) or (b_dtype != mfma_dtype)
+    return {
+        "a_dtype": a_dtype,
+        "b_dtype": b_dtype,
+        "mfma_dtype": mfma_dtype,
+        "out_dtype": out_dtype,
+        "a_bytes": a_bytes,
+        "b_bytes": b_bytes,
+        "mfma_bytes": mfma_bytes,
+        "acc_bytes": acc_bytes,
+        "out_bytes": out_bytes,
+        "mfma_spec": mfma_spec,
+        "is_mixed_precision": is_mixed,
+    }

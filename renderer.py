@@ -26,9 +26,15 @@ def render_analysis(report: Dict[str, Any]) -> str:
         for p in pipe["ranked_pipes"]
     )
 
+    dtype_str = (
+        f"A={roof['a_dtype']}, B={roof['b_dtype']} -> MFMA={roof['mfma_dtype']} -> out={roof['out_dtype']}"
+        if roof.get("is_mixed_precision") or roof["out_dtype"] != roof["mfma_dtype"]
+        else f"dtype={roof['mfma_dtype']}"
+    )
+
     lines: List[str] = [
         f"=== GEMM / MoE Roofline Analysis ({arch['name']} / {arch['sku']}, {arch['arch_family']}) ===",
-        f"Workload : {mode} | M={prob['M']}, N={prob['N']}, K={prob['K']}, dtype={prob['dtype']}",
+        f"Workload : {mode} | M={prob['M']}, N={prob['N']}, K={prob['K']}, {dtype_str}",
         (
             f"Config   : tile={cfg['block_m']}x{cfg['block_n']}x{cfg['block_k']}, "
             f"waves={cfg['waves_m']}x{cfg['waves_n']} ({cfg['waves_per_wg']}/WG), WGs/CU={cfg['wgs_per_cu']}, "
@@ -75,10 +81,15 @@ def render_optimization(result: Dict[str, Any]) -> str:
         if prob["is_moe"]
         else "Dense GEMM"
     )
+    dtype_str = (
+        f"A={s1['a_dtype']}, B={s1['b_dtype']} -> MFMA={s1['mfma_dtype']} -> out={s1['out_dtype']}"
+        if s1.get("is_mixed_precision") or s1["out_dtype"] != s1["mfma_dtype"]
+        else f"dtype={s1['mfma_dtype']}"
+    )
     lines: List[str] = [
         sep,
         f"GEMM / MoE Multi-Factor Optimization ({arch['name']} / {arch['sku']}, {arch['arch_family']})",
-        f"Workload : {mode} | M={prob['M']}, N={prob['N']}, K={prob['K']}, dtype={prob['dtype']}",
+        f"Workload : {mode} | M={prob['M']}, N={prob['N']}, K={prob['K']}, {dtype_str}",
         f"Evaluated: {result['candidates_evaluated']} configs ({result['feasible_coarse_candidates']} feasible coarse)",
         sep,
         (

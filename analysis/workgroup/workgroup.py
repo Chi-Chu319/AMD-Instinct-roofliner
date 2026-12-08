@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from analysis.types import KernelConfig, ProblemSpec
-from specs.loader import get_dtype_spec
+from specs.loader import resolve_problem_dtypes
 from utils import cdiv
 
 
@@ -15,14 +15,9 @@ def analyze_workgroup(
     hw_spec: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Calculate grid layout, wave split, occupancy bounds, quantization, and Split-K."""
-    dtype_spec = get_dtype_spec(hw_spec, problem.dtype)
-    in_bytes = float(dtype_spec["bytes"])
-    acc_bytes = float(dtype_spec["acc_bytes"])
-    out_bytes = (
-        float(get_dtype_spec(hw_spec, problem.out_dtype)["bytes"])
-        if problem.out_dtype
-        else (2.0 if in_bytes < 2.0 else in_bytes)
-    )
+    dt = resolve_problem_dtypes(problem, hw_spec)
+    acc_bytes = dt["acc_bytes"]
+    out_bytes = dt["out_bytes"]
 
     num_cus = int(hw_spec["num_cus"])
     num_xcds = int(hw_spec["num_xcds"])

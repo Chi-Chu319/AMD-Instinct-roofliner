@@ -87,5 +87,24 @@ class TestOptimizerAndCLI(unittest.TestCase):
         self.assertIn("GEMM / MoE Roofline Analysis", out_legacy)
 
 
+    def test_optimize_mixed_precision_w4a16_cli(self) -> None:
+        out = subprocess.check_output(
+            [
+                sys.executable, "cli.py", "optimize",
+                "-M", "32", "-N", "4096", "-K", "8192",
+                "--a-dtype", "bf16", "--b-dtype", "int4", "--mfma-dtype", "bf16", "--out-dtype", "bf16",
+                "--valu-cycles", "120", "--arch", "gfx942",
+                "--top-k-configs", "3", "--compact-json", "--format", "json",
+            ],
+            text=True,
+        )
+        res = json.loads(out)
+        self.assertEqual(res["step1_regime"]["a_dtype"], "bf16")
+        self.assertEqual(res["step1_regime"]["b_dtype"], "int4")
+        self.assertEqual(res["step1_regime"]["mfma_dtype"], "bf16")
+        self.assertTrue(res["step1_regime"]["is_mixed_precision"])
+        self.assertTrue(res["top_configs"][0]["summary"]["feasible"])
+
+
 if __name__ == "__main__":
     unittest.main()
