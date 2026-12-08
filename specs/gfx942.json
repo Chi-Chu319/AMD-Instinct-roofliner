@@ -1,13 +1,124 @@
 {
     "name": "gfx942",
-    "description": "gfx942 is a graphics processing unit (GPU) architecture developed by AMD",
+    "sku": "MI300X",
+    "arch_family": "CDNA3",
+    "description": "AMD Instinct MI300X (gfx942 / CDNA3) GPU architecture specification",
+    "wavefront_size": 64,
+    "num_cus": 304,
+    "num_xcds": 8,
+    "simds_per_cu": 4,
+    "clock_ghz": 2.1,
     "mem": {
-        "gb": 16,
-        "bandwidth": 512
+        "type": "HBM3",
+        "capacity_gb": 192,
+        "bandwidth_bytes_per_sec": 5300000000000,
+        "achievable_bw_ratio": 0.80,
+        "miss_bw_ratio": 0.65,
+        "latency_ns": 500,
+        "latency_cycles": 1050
+    },
+    "cache": {
+        "l1_bytes_per_cu": 32768,
+        "l2_bytes_per_xcd": 4194304,
+        "l2_bandwidth_bytes_per_sec": 22000000000000,
+        "l2_latency_ns": 100,
+        "l2_latency_cycles": 210,
+        "l3_bytes": 268435456,
+        "l3_bandwidth_bytes_per_sec": 7500000000000,
+        "l3_latency_ns": 300,
+        "l3_latency_cycles": 630,
+        "cache_line_bytes": 128
+    },
+    "lds": {
+        "size_bytes": 65536,
+        "banks": 32,
+        "read_banks": 32,
+        "write_banks": 32,
+        "bank_width_bytes": 4,
+        "bytes_per_cycle_per_cu": 128,
+        "write_bytes_per_cycle_per_cu": 128,
+        "latency_cycles": 40,
+        "supports_direct_to_lds": true
+    },
+    "registers": {
+        "vgpr_per_simd": 512,
+        "max_vgpr_per_wave": 256,
+        "max_agpr_per_wave": 256,
+        "unified_vgpr_agpr_pool": true,
+        "sgpr_per_simd": 800,
+        "max_waves_per_simd": 8,
+        "max_wgs_per_cu": 16,
+        "allocation_granularity": 4
+    },
+    "valu": {
+        "issue_cycles_per_wave": 4,
+        "default_overhead_cycles_per_k_tile": 32
+    },
+    "compute": {
+        "achievable_mfma_ratio": 0.85
     },
     "dtypes": {
-        "fp32": {
-            "tflops": null
+        "fp64": {
+            "bytes": 8,
+            "acc_bytes": 8,
+            "tflops": 163.4,
+            "mfma": [
+                {"m": 16, "n": 16, "k": 4, "cycles": 32}
+            ]
         },
+        "fp32": {
+            "bytes": 4,
+            "acc_bytes": 4,
+            "tflops": 163.4,
+            "mfma": [
+                {"m": 16, "n": 16, "k": 4, "cycles": 32},
+                {"m": 32, "n": 32, "k": 2, "cycles": 64}
+            ]
+        },
+        "tf32": {
+            "bytes": 4,
+            "acc_bytes": 4,
+            "tflops": 653.7,
+            "mfma": [
+                {"m": 16, "n": 16, "k": 8, "cycles": 16},
+                {"m": 32, "n": 32, "k": 4, "cycles": 32}
+            ]
+        },
+        "fp16": {
+            "bytes": 2,
+            "acc_bytes": 4,
+            "tflops": 1307.4,
+            "mfma": [
+                {"m": 16, "n": 16, "k": 16, "cycles": 16},
+                {"m": 32, "n": 32, "k": 8, "cycles": 32}
+            ]
+        },
+        "bf16": {
+            "bytes": 2,
+            "acc_bytes": 4,
+            "tflops": 1307.4,
+            "mfma": [
+                {"m": 16, "n": 16, "k": 16, "cycles": 16},
+                {"m": 32, "n": 32, "k": 8, "cycles": 32}
+            ]
+        },
+        "fp8": {
+            "bytes": 1,
+            "acc_bytes": 4,
+            "tflops": 2614.9,
+            "mfma": [
+                {"m": 16, "n": 16, "k": 32, "cycles": 16},
+                {"m": 32, "n": 32, "k": 16, "cycles": 32}
+            ]
+        },
+        "int8": {
+            "bytes": 1,
+            "acc_bytes": 4,
+            "tflops": 2614.9,
+            "mfma": [
+                {"m": 16, "n": 16, "k": 32, "cycles": 16},
+                {"m": 32, "n": 32, "k": 16, "cycles": 32}
+            ]
+        }
     }
 }

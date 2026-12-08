@@ -1,0 +1,158 @@
+"""4-pipe (MFMA / VMEM / LDS / VALU) cycle model, pipeline hiding, and latency analysis."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+from analysis.types import KernelConfig, ProblemSpec
+from specs.loader import get_dtype_spec
+from utils import cdiv
+
+
+def analyze_pipeline(
+    problem: ProblemSpec,
+    config: KernelConfig,
+    hw_spec: Dict[str, Any],
+    lds_report: Dict[str, Any],
+    cache_report: Dict[str, Any],
+    reg_report: Dict[str, Any],
+    wg_report: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Compute per-CU cycles for MFMA, VMEM, LDS, and VALU pipes and overlap balance."""
+    in_bytes = float(get_dtype_spec(hw_spec, problem.dtype)["bytes"])
+    num_cus = int(hw_spec["num_cus"])
+    simds_per_cu = int(hw_spec["simds_per_cu"])
+    clock_ghz = float(hw_spec["clock_ghz"])
+
+    wgs_cu = config.wgs_per_cu
+    waves_wg = config.waves_per_wg
+    mfma = reg_report["mfma_shape"]
+    wave_m = config.block_m / config.waves_m
+    wave_n = config.block_n / config.waves_n
+
+    # 1. MFMA cycles per CU per K-tile
+    mfmas_wave = (wave_m / mfma["m"]) * (wave_n / mfma["n"]) * (config.block_k / mfma["k"])
+    mfma_cyc = (wgs_cu * waves_wg * mfmas_wave * mfma["cycles"]) / simds_per_cu
+
+    # 2. VMEM cycles per CU per K-tile
+    eff_bw = float(cache_report["memory_hierarchy"]["effective_bw_bytes_per_sec"])
+    cu_b_per_cyc = (eff_bw / num_cus) / (clock_ghz * 1e9)
+    cu_vmem_bytes = wgs_cu * (config.block_m + config.block_n) * config.block_k * in_bytes
+    vmem_cyc = cu_vmem_bytes / cu_b_per_cyc if cu_b_per_cyc > 0 else 0.0
+
+    # 3. LDS cycles per CU per K-tile
+    lds_cyc = float(lds_report["traffic_per_k_tile"]["total_cycles_per_cu"])
+
+    # 4. VALU cycles per CU per K-tile (user input or analytical fallback)
+    if problem.valu_cycles_per_k_tile is not None:
+        valu_wave = float(problem.valu_cycles_per_k_tile)
+        valu_src = "user_input"
+    else:
+        base = float(hw_spec.get("valu", {}).get("default_overhead_cycles_per_k_tile", 32.0))
+        valu_wave = base + (24.0 if problem.dtype in ("fp4", "fp6", "int4") else 0.0)
+        valu_src = "inferred"
+    valu_cyc = (wgs_cu * waves_wg * valu_wave) / simds_per_cu
+
+    pipes = {
+        "mfma": round(mfma_cyc, 2),
+        "vmem": round(vmem_cyc, 2),
+        "lds": round(lds_cyc, 2),
+        "valu": round(valu_cyc, 2),
+    }
+    ranked = sorted(pipes.items(), key=lambda kv: kv[1], reverse=True)
+    dom_pipe, dom_cyc = ranked[0]
+    sec_pipe, sec_cyc = ranked[1]
+
+    ranked_pipes = [
+        {
+            "rank": idx + 1,
+            "pipe": name,
+            "cycles": cyc,
+            "pct_of_first": round((cyc / dom_cyc) * 100.0, 1) if dom_cyc > 0 else 0.0,
+        }
+        for idx, (name, cyc) in enumerate(ranked)
+    ]
+
+    ratios_mfma = {k: round(v / mfma_cyc, 3) if mfma_cyc > 0 else 0.0 for k, v in pipes.items()}
+    pipe_sum = max(1e-9, sum(pipes.values()))
+    pipe_share = {k: round(v / pipe_sum, 3) for k, v in pipes.items()}
+
+    # HipKittens Sec. 3.3.2 scheduling pattern recommendation based on #2 vs #1 balance
+    sec_pct = ranked_pipes[1]["pct_of_first"]
+    schedule_pattern = "8_wave_ping_pong" if sec_pct >= 55.0 else "4_wave_interleave"
+
+    # Latency hiding checks (no LDS read latency to hide when LDS is bypassed)
+    uses_lds = lds_report["bypass"]["resolved_mode"] != "none"
+    vmem_lat = float(cache_report["memory_hierarchy"]["effective_vmem_latency_cycles"])
+    lds_lat = float(hw_spec["lds"]["latency_cycles"]) if uses_lds else 0.0
+    cyc_per_wg = dom_cyc / max(1, wgs_cu)
+    rec_stages = max(2, cdiv(vmem_lat, max(1.0, cyc_per_wg)) + 1)
+    vmem_hidden = config.num_stages >= rec_stages
+
+    mfma_k_step = mfma_cyc / max(1.0, config.block_k / mfma["k"])
+    rec_unroll = 2 if (uses_lds and lds_lat > 0.25 * mfma_k_step) else 1
+    lds_hidden = (not uses_lds) or (config.k_unroll >= rec_unroll)
+
+    pp_eligible = waves_wg >= 8
+    pp_active = bool(config.ping_pong and pp_eligible)
+
+    stall = 1.0
+    if not vmem_hidden:
+        unhidden = max(0.0, (vmem_lat - (config.num_stages - 1) * cyc_per_wg) / max(1.0, dom_cyc))
+        stall += min(0.35, 0.5 * unhidden)
+    if not lds_hidden:
+        stall += 0.08
+    # Barrier/issue contention is lower when LDS is bypassed (no WG s_barrier sync needed)
+    base_contention = 0.03 if not uses_lds else 0.06
+    contention = base_contention * (sec_cyc / max(1.0, dom_cyc))
+    if pp_active:
+        contention *= 0.35
+    elif wgs_cu >= 2:
+        contention *= 0.65
+    stall += contention
+
+    k_iters = int(wg_report["k_loop"]["num_k_iters"])
+    prologue = (k_iters + 0.5 * max(0, config.num_stages - 1)) / max(1, k_iters)
+    eff_cyc = dom_cyc * stall * prologue
+    mfma_util = min(1.0, mfma_cyc / eff_cyc) if eff_cyc > 0 else 0.0
+
+    warnings: List[str] = []
+    if config.ping_pong and not pp_eligible:
+        warnings.append(f"ping_pong requires >= 8 waves/WG (got {waves_wg}).")
+    if not vmem_hidden:
+        warnings.append(f"VMEM latency ({vmem_lat:.0f} cyc) exposed with {config.num_stages} stages (rec >= {rec_stages}).")
+    if not lds_hidden:
+        warnings.append("LDS read latency exposed: increase k_unroll to >= 2.")
+    if dom_pipe != "mfma":
+        warnings.append(f"Bottleneck pipe is '{dom_pipe}' ({dom_cyc:.0f} cyc) vs 'mfma' ({mfma_cyc:.0f} cyc).")
+
+    return {
+        "cycles_per_cu_per_k_tile": pipes,
+        "ranked_pipes": ranked_pipes,
+        "valu_source": valu_src,
+        "valu_cycles_per_wave": valu_wave,
+        "ratios_to_mfma": ratios_mfma,
+        "pipe_share": pipe_share,
+        "dominant_pipe": dom_pipe,
+        "secondary_pipe": sec_pipe,
+        "recommended_schedule_pattern": schedule_pattern,
+        "latency_hiding": {
+            "effective_vmem_latency_cycles": round(vmem_lat, 1),
+            "num_stages": config.num_stages,
+            "recommended_num_stages": rec_stages,
+            "vmem_latency_hidden": vmem_hidden,
+            "k_unroll": config.k_unroll,
+            "recommended_k_unroll": rec_unroll,
+            "lds_latency_hidden": lds_hidden,
+        },
+        "scheduling": {
+            "ping_pong_requested": config.ping_pong,
+            "ping_pong_eligible": pp_eligible,
+            "ping_pong_active": pp_active,
+            "stall_factor": round(stall, 4),
+            "prologue_factor": round(prologue, 4),
+            "effective_cycles_per_cu_per_k_tile": round(eff_cyc, 2),
+            "mfma_utilization": round(mfma_util, 4),
+        },
+        "warnings": warnings,
+    }

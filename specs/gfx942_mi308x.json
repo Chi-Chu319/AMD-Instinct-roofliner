@@ -1,0 +1,27 @@
+{
+    "extends": "gfx942",
+    "name": "gfx942_mi308x",
+    "sku": "MI308X",
+    "description": "AMD Instinct MI308X (gfx942 / CDNA3 variant SKU with 80 CUs, 4 XCDs)",
+    "num_cus": 80,
+    "num_xcds": 4,
+    "clock_ghz": 2.1,
+    "mem": {
+        "capacity_gb": 192,
+        "bandwidth_bytes_per_sec": 4000000000000
+    },
+    "cache": {
+        "l2_bandwidth_bytes_per_sec": 11000000000000,
+        "l3_bytes": 134217728,
+        "l3_bandwidth_bytes_per_sec": 3750000000000
+    },
+    "dtypes": {
+        "fp64": {"tflops": 43.0},
+        "fp32": {"tflops": 43.0},
+        "tf32": {"tflops": 172.0},
+        "fp16": {"tflops": 344.1},
+        "bf16": {"tflops": 344.1},
+        "fp8": {"tflops": 688.1},
+        "int8": {"tflops": 688.1}
+    }
+}

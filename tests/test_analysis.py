@@ -1,0 +1,178 @@
+"""Unit tests for hardware specs and all 6 JSON-first analyzers."""
+
+from __future__ import annotations
+
+import json
+import unittest
+
+from analysis import KernelConfig, ProblemSpec, analyze
+from renderer import render_analysis
+from specs import list_specs, load_spec
+
+
+class TestSpecs(unittest.TestCase):
+    def test_list_and_load_all_specs(self) -> None:
+        names = list_specs()
+        for expected in ("gfx942", "gfx942_mi308x", "gfx950", "gfx950_mi350x"):
+            self.assertIn(expected, names)
+        for name in names:
+            spec = load_spec(name)
+            self.assertEqual(spec["name"], name)
+            self.assertGreater(spec["num_cus"], 0)
+            self.assertIn("l2_total_bytes", spec["cache"])
+
+    def test_sku_inheritance(self) -> None:
+        base = load_spec("gfx942")
+        sku = load_spec("gfx942_mi308x")
+        self.assertEqual(sku["num_cus"], 80)
+        self.assertEqual(sku["num_xcds"], 4)
+        self.assertEqual(sku["lds"]["size_bytes"], base["lds"]["size_bytes"])
+        self.assertEqual(sku["registers"]["vgpr_per_simd"], base["registers"]["vgpr_per_simd"])
+        self.assertEqual(sku["dtypes"]["bf16"]["mfma"], base["dtypes"]["bf16"]["mfma"])
+        self.assertLess(sku["dtypes"]["bf16"]["tflops"], base["dtypes"]["bf16"]["tflops"])
+
+
+class TestAnalysisEngine(unittest.TestCase):
+    def test_compute_bound_fp4_gfx950_json_serializable(self) -> None:
+        prob = ProblemSpec(M=16384, N=16384, K=16384, dtype="fp4")
+        cfg = KernelConfig(
+            block_m=256,
+            block_n=256,
+            block_k=256,
+            waves_m=2,
+            waves_n=4,
+            wgs_per_cu=1,
+            num_stages=2,
+            k_unroll=2,
+            ksplit=1,
+            pid_traversal="xcd_chunked",
+            group_size_m=8,
+            ping_pong=True,
+        )
+        rep = analyze(prob, cfg, arch="gfx950")
+        roundtrip = json.loads(json.dumps(rep))
+        self.assertTrue(roundtrip["summary"]["feasible"])
+        self.assertEqual(roundtrip["summary"]["problem_regime"], "compute_bound")
+        self.assertEqual(roundtrip["registers"]["per_wave"]["agprs_acc"], 128)
+        self.assertEqual(roundtrip["lds"]["capacity"]["per_wg_lds_bytes"], 131072)
+        # At 10 PFLOPS FP4 on gfx950, 256x256 tile sits right at the L2+L3 BW ridge (VMEM ~ MFMA -> balanced!)
+        self.assertIn(roundtrip["pipeline"]["dominant_pipe"], ("mfma", "vmem"))
+        self.assertEqual(roundtrip["pipeline"]["recommended_schedule_pattern"], "8_wave_ping_pong")
+        self.assertTrue(roundtrip["pipeline"]["scheduling"]["ping_pong_active"])
+        self.assertIn("GEMM / MoE Roofline Analysis", render_analysis(roundtrip))
+
+        # On gfx942 (MI300X), BF16 256x256x32 (64KB LDS @ 2 stages) needs only ~10.2 TB/s -> cleanly MFMA-dominant
+        gfx942_rep = analyze(
+            ProblemSpec(M=16384, N=16384, K=16384, dtype="bf16"),
+            KernelConfig(block_m=256, block_n=256, block_k=32, waves_m=2, waves_n=4, num_stages=2, ping_pong=True),
+            arch="gfx942",
+        )
+        self.assertEqual(gfx942_rep["pipeline"]["dominant_pipe"], "mfma")
+
+    def test_agpr_overflow_detected(self) -> None:
+        prob = ProblemSpec(M=4096, N=4096, K=4096, dtype="bf16")
+        cfg = KernelConfig(block_m=256, block_n=256, block_k=64, waves_m=1, waves_n=2, num_stages=1)
+        rep = analyze(prob, cfg, arch="gfx950")
+        self.assertFalse(rep["summary"]["feasible"])
+        self.assertTrue(rep["registers"]["spill_risk"]["agpr_spill"])
+
+    def test_lds_overflow_detected_on_gfx942(self) -> None:
+        prob = ProblemSpec(M=4096, N=4096, K=4096, dtype="bf16")
+        cfg = KernelConfig(block_m=256, block_n=256, block_k=64, waves_m=2, waves_n=4, num_stages=2)
+        rep = analyze(prob, cfg, arch="gfx942")
+        self.assertFalse(rep["summary"]["feasible"])
+        self.assertFalse(rep["lds"]["feasible"])
+
+    def test_xcd_chunked_beats_row_major_l2_hit(self) -> None:
+        prob = ProblemSpec(M=8192, N=8192, K=8192, dtype="bf16")
+        cfg_xcd = KernelConfig(block_m=128, block_n=128, block_k=64, waves_m=2, waves_n=2, pid_traversal="xcd_chunked", group_size_m=8)
+        cfg_row = KernelConfig(block_m=128, block_n=128, block_k=64, waves_m=2, waves_n=2, pid_traversal="row_major", group_size_m=1)
+        self.assertGreater(
+            analyze(prob, cfg_xcd, arch="gfx942")["cache"]["l2"]["hit_rate"],
+            analyze(prob, cfg_row, arch="gfx942")["cache"]["l2"]["hit_rate"],
+        )
+
+    def test_lds_swizzle_eliminates_bank_conflict(self) -> None:
+        prob = ProblemSpec(M=4096, N=4096, K=4096, dtype="bf16")
+        rep_swz = analyze(prob, KernelConfig(block_m=128, block_n=128, block_k=64, lds_swizzle=True), arch="gfx942")
+        rep_raw = analyze(prob, KernelConfig(block_m=128, block_n=128, block_k=64, lds_swizzle=False), arch="gfx942")
+        self.assertEqual(rep_swz["lds"]["banks"]["bank_conflict_factor"], 1.0)
+        self.assertGreater(rep_raw["lds"]["banks"]["bank_conflict_factor"], 1.0)
+
+    def test_user_valu_cycles_override(self) -> None:
+        cfg = KernelConfig(block_m=128, block_n=128, block_k=128, waves_m=2, waves_n=2)
+        r_low = analyze(ProblemSpec(M=8192, N=8192, K=8192, dtype="fp8", valu_cycles_per_k_tile=20.0), cfg, arch="gfx950")
+        r_high = analyze(ProblemSpec(M=8192, N=8192, K=8192, dtype="fp8", valu_cycles_per_k_tile=2000.0), cfg, arch="gfx950")
+        self.assertEqual(r_low["pipeline"]["valu_source"], "user_input")
+        self.assertEqual(r_high["pipeline"]["dominant_pipe"], "valu")
+        self.assertGreater(r_low["summary"]["estimated_tflops"], r_high["summary"]["estimated_tflops"])
+
+    def test_moe_padding_and_imbalance(self) -> None:
+        prob = ProblemSpec(M=128, N=4096, K=4096, dtype="fp8", num_experts=64, top_k=8, load_imbalance=1.25)
+        r_small = analyze(prob, KernelConfig(block_m=16, block_n=128, block_k=128, waves_m=1, waves_n=4), arch="gfx950")
+        r_big = analyze(prob, KernelConfig(block_m=128, block_n=128, block_k=128, waves_m=2, waves_n=2), arch="gfx950")
+        self.assertAlmostEqual(r_small["roofline"]["padding_efficiency"]["m"], 1.0, places=3)
+        self.assertAlmostEqual(r_big["roofline"]["padding_efficiency"]["m"], 0.125, places=3)
+        self.assertEqual(r_small["workgroup"]["moe_load_imbalance"], 1.25)
+
+    def test_hipkittens_chunk_size_llc_tradeoff_and_additive_vmem(self) -> None:
+        # HipKittens Table 4 scenario: 14592^3 BF16 on MI355X (gfx950)
+        prob = ProblemSpec(M=14592, N=14592, K=14592, dtype="bf16")
+        cfg_good_c = KernelConfig(
+            block_m=192, block_n=256, block_k=64, waves_m=2, waves_n=4,
+            pid_traversal="xcd_chunked", group_size_m=8, chunk_size=64,
+        )
+        cfg_huge_c = KernelConfig(
+            block_m=192, block_n=256, block_k=64, waves_m=2, waves_n=4,
+            pid_traversal="xcd_chunked", group_size_m=8, chunk_size=542,
+        )
+        r_good = analyze(prob, cfg_good_c, arch="gfx950")
+        r_huge = analyze(prob, cfg_huge_c, arch="gfx950")
+        # Huge C destroys cross-XCD LLC coherence -> more HBM spills and lower effective BW
+        self.assertGreater(
+            r_good["cache"]["l3_mall"]["hit_rate_on_l2_miss"],
+            r_huge["cache"]["l3_mall"]["hit_rate_on_l2_miss"],
+        )
+        self.assertGreater(
+            r_good["cache"]["memory_hierarchy"]["effective_bw_tb_per_sec"],
+            r_huge["cache"]["memory_hierarchy"]["effective_bw_tb_per_sec"],
+        )
+        # Additive VMEM decomposition must sum cleanly to total_vmem_time_us
+        vd = r_good["cache"]["vmem_decomposition"]
+        summed = (
+            vd["compulsory_hbm_time_us"]
+            + vd["hbm_spill_miss_time_us"]
+            + vd["l3_hit_time_us"]
+            + vd["l2_hit_time_us"]
+        )
+        self.assertAlmostEqual(summed, vd["total_vmem_time_us"], places=1)
+
+    def test_selective_lds_bypass_and_sorted_pipes(self) -> None:
+        # Decode / skinny-M with waves_m=1, waves_n=4 -> B has 0x inter-wave reuse (bypassed!)
+        prob = ProblemSpec(M=16, N=4096, K=8192, dtype="bf16")
+        cfg_auto = KernelConfig(block_m=16, block_n=128, block_k=64, waves_m=1, waves_n=4, lds_mode="auto")
+        cfg_both = KernelConfig(block_m=16, block_n=128, block_k=64, waves_m=1, waves_n=4, lds_mode="both")
+        cfg_none = KernelConfig(block_m=16, block_n=128, block_k=64, waves_m=1, waves_n=1, lds_mode="auto")
+
+        r_auto = analyze(prob, cfg_auto, arch="gfx950")
+        r_both = analyze(prob, cfg_both, arch="gfx950")
+        r_none = analyze(prob, cfg_none, arch="gfx950")
+
+        self.assertEqual(r_auto["lds"]["bypass"]["resolved_mode"], "a_only")
+        self.assertLess(r_auto["lds"]["capacity"]["per_wg_lds_bytes"], r_both["lds"]["capacity"]["per_wg_lds_bytes"])
+        self.assertLess(r_auto["lds"]["traffic_per_k_tile"]["total_cycles_per_cu"], r_both["lds"]["traffic_per_k_tile"]["total_cycles_per_cu"])
+        self.assertEqual(r_none["lds"]["bypass"]["resolved_mode"], "none")
+        self.assertEqual(r_none["lds"]["capacity"]["per_wg_lds_bytes"], 0.0)
+        self.assertEqual(r_none["lds"]["traffic_per_k_tile"]["total_cycles_per_cu"], 0.0)
+
+        # Sorted pipes check: rank 1 is 100%, monotonically descending
+        rp = r_auto["pipeline"]["ranked_pipes"]
+        self.assertEqual(len(rp), 4)
+        self.assertEqual(rp[0]["pct_of_first"], 100.0)
+        self.assertGreaterEqual(rp[0]["pct_of_first"], rp[1]["pct_of_first"])
+        self.assertGreaterEqual(rp[1]["pct_of_first"], rp[2]["pct_of_first"])
+        self.assertGreaterEqual(rp[2]["pct_of_first"], rp[3]["pct_of_first"])
+
+
+if __name__ == "__main__":
+    unittest.main()

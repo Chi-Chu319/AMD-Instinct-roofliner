@@ -1,0 +1,18 @@
+{
+    "extends": "gfx950",
+    "name": "gfx950_mi350x",
+    "sku": "MI350X",
+    "description": "AMD Instinct MI350X (gfx950 / CDNA4 air-cooled SKU with lower boost clock)",
+    "clock_ghz": 2.2,
+    "dtypes": {
+        "fp64": {"tflops": 72.1},
+        "fp32": {"tflops": 144.2},
+        "fp16": {"tflops": 2300.0},
+        "bf16": {"tflops": 2300.0},
+        "fp8": {"tflops": 4600.0},
+        "int8": {"tflops": 4600.0},
+        "fp6": {"tflops": 9200.0},
+        "fp4": {"tflops": 9200.0},
+        "int4": {"tflops": 4600.0}
+    }
+}

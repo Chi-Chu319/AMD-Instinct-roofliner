@@ -1,0 +1,67 @@
+# Hardware Specification Schema (`specs/`)
+
+Hardware specifications live as JSON files in `specs/`. Variant SKUs can inherit from a base architecture using `"extends": "<base_name>"`, which recursively deep-merges overrides onto the parent spec.
+
+## Available Specs
+
+| Spec Name | SKU | Arch Family | CUs | XCDs | LDS / CU | L2 / XCD | L3 (MALL) | HBM BW |
+|---|---|---|---|---|---|---|---|---|
+| `gfx942` | MI300X | CDNA3 | 304 | 8 | 64 KB (32 banks) | 4 MB | 256 MB | 5.3 TB/s |
+| `gfx942_mi308x` | MI308X | CDNA3 | 80 | 4 | 64 KB (32 banks) | 4 MB | 128 MB | 4.0 TB/s |
+| `gfx950` | MI355X | CDNA4 | 256 | 8 | 160 KB (64 banks) | 4 MB | 256 MB | 8.0 TB/s |
+| `gfx950_mi350x` | MI350X | CDNA4 | 256 | 8 | 160 KB (64 banks) | 4 MB | 256 MB | 8.0 TB/s |
+
+## Field Reference
+
+- `name`, `sku`, `arch_family`, `description`: Metadata identifiers.
+- `extends` *(optional)*: Parent spec name to inherit from.
+- `wavefront_size`: Lanes per wave (`64` on CDNA3/CDNA4).
+- `num_cus`, `num_xcds`, `simds_per_cu`: Compute topology. `cus_per_xcd` is automatically derived as `num_cus // num_xcds`.
+- `clock_ghz`: Boost/reference GPU clock frequency in GHz.
+- `mem`:
+  - `type`, `capacity_gb`
+  - `bandwidth_bytes_per_sec`: Peak HBM bandwidth in bytes/sec.
+  - `achievable_bw_ratio`: Practical sustained HBM utilization factor (e.g., `0.80`).
+  - `latency_cycles`: Approximate round-trip HBM load latency in shader clock cycles.
+- `cache`:
+  - `l1_bytes_per_cu`: Per-CU vector L1 cache size in bytes.
+  - `l2_bytes_per_xcd`: Private L2 slice per XCD in bytes (`l2_total_bytes` is derived).
+  - `l2_bandwidth_bytes_per_sec`, `l2_latency_cycles`: Aggregate L2 bandwidth and latency.
+  - `l3_bytes`: Chip-wide MALL / Infinity Cache size in bytes.
+  - `l3_bandwidth_bytes_per_sec`, `l3_latency_cycles`: Aggregate L3/MALL bandwidth and latency.
+  - `cache_line_bytes`: Cache line width in bytes (`128`).
+- `lds`:
+  - `size_bytes`: Per-CU LDS capacity in bytes.
+  - `banks`, `bank_width_bytes`: Bank geometry (`32 × 4B` on CDNA3, `64 × 4B` on CDNA4).
+  - `bytes_per_cycle_per_cu`: Peak conflict-free LDS bandwidth per CU per cycle.
+  - `latency_cycles`: Approximate LDS read latency in cycles.
+  - `supports_direct_to_lds`: Whether hardware supports `buffer_load_lds` bypassing VGPRs.
+- `registers`:
+  - `vgpr_per_simd`: Total unified register file size per SIMD (`512` on CDNA3/CDNA4).
+  - `max_vgpr_per_wave`, `max_agpr_per_wave`: Per-wave architected caps (`256` each).
+  - `unified_vgpr_agpr_pool`: Whether VGPRs and AGPRs share the per-SIMD pool (`true` on CDNA3/4).
+  - `sgpr_per_simd`, `max_waves_per_simd`, `max_wgs_per_cu`, `allocation_granularity`.
+- `valu`:
+  - `issue_cycles_per_wave`: Cycles to issue a wave64 VALU op on a SIMD (`4`).
+  - `default_overhead_cycles_per_k_tile`: Fallback VALU overhead per K-tile when the user does not supply `valu_cycles`.
+- `compute`:
+  - `achievable_mfma_ratio`: Practical sustained MFMA utilization cap (e.g., `0.85`).
+- `dtypes.<dtype>`:
+  - `bytes`: Storage size per input element (e.g., `0.5` for `fp4`, `0.75` for `fp6`, `1` for `fp8`, `2` for `bf16`).
+  - `acc_bytes`: Accumulator element size (`4` for FP32, `8` for FP64).
+  - `tflops`: Dense peak matrix throughput in TFLOPS (or TOPS for integer).
+  - `mfma`: List of supported MFMA shapes `{"m", "n", "k", "cycles"}` where `cycles` is the issue latency per wave on one SIMD.
+
+## Adding a New Variant SKU
+
+Create `specs/<name>.json` with `"extends": "gfx942"` (or `"gfx950"`) and override only the fields that differ:
+
+```json
+{
+    "extends": "gfx942",
+    "name": "gfx942_custom",
+    "sku": "Custom-SKU",
+    "num_cus": 160,
+    "num_xcds": 4
+}
+```
