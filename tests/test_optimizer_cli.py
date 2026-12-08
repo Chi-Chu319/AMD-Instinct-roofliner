@@ -106,5 +106,17 @@ class TestOptimizerAndCLI(unittest.TestCase):
         self.assertTrue(res["top_configs"][0]["summary"]["feasible"])
 
 
+    def test_optimizer_uncapped_wgs_per_cu_and_waves_k(self) -> None:
+        from optimizer.search_space import generate_coarse_candidates
+        from specs import load_spec
+
+        prob = ProblemSpec(M=1, N=4096, K=5120, dtype="fp8", num_experts=64, top_k=8)
+        spec = load_spec("gfx950")
+        cands = generate_coarse_candidates(prob, spec, "memory_bound")
+        # Must explore wgs_per_cu > 4 (un-capped) and waves_k > 1 for small decode tiles
+        self.assertTrue(any(c.wgs_per_cu > 4 for c in cands))
+        self.assertTrue(any(c.waves_k > 1 for c in cands))
+
+
 if __name__ == "__main__":
     unittest.main()

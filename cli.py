@@ -67,6 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ana.add_argument("--BLOCK_SIZE_K", "--block-k", dest="block_k", type=int, required=True)
     p_ana.add_argument("--waves-m", type=int, default=2)
     p_ana.add_argument("--waves-n", type=int, default=2)
+    p_ana.add_argument("--waves-k", type=int, default=1, help="In-WG wave Split-K reduced in LDS (zero HBM Split-K)")
     p_ana.add_argument("--wgs-per-cu", type=int, default=1)
     p_ana.add_argument("--num_stages", "--num-stages", dest="num_stages", type=int, default=2)
     p_ana.add_argument("--k-unroll", type=int, default=2)
@@ -132,6 +133,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             block_k=args.block_k,
             waves_m=args.waves_m,
             waves_n=args.waves_n,
+            waves_k=args.waves_k,
             wgs_per_cu=args.wgs_per_cu,
             num_stages=args.num_stages,
             k_unroll=args.k_unroll,

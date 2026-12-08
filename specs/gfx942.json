@@ -38,7 +38,8 @@
         "bytes_per_cycle_per_cu": 128,
         "write_bytes_per_cycle_per_cu": 128,
         "latency_cycles": 40,
-        "supports_direct_to_lds": true
+        "supports_direct_to_lds": true,
+        "direct_to_lds_bytes_per_lane": 4
     },
     "registers": {
         "vgpr_per_simd": 512,

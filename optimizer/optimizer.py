@@ -55,9 +55,14 @@ def _build_rationale(report: Dict[str, Any]) -> str:
         if cfg["pid_traversal"] == "xcd_chunked"
         else f"{cfg['pid_traversal']}[W={cfg['group_size_m']}]"
     )
+    wave_str = (
+        f"{cfg['waves_m']}x{cfg['waves_n']}x{cfg['waves_k']}"
+        if cfg.get("waves_k", 1) > 1
+        else f"{cfg['waves_m']}x{cfg['waves_n']}"
+    )
     return (
         f"Tile {cfg['block_m']}x{cfg['block_n']}x{cfg['block_k']} "
-        f"({cfg['waves_m']}x{cfg['waves_n']} waves, {cfg['wgs_per_cu']} WG/CU, "
+        f"({wave_str} waves, {cfg['wgs_per_cu']} WG/CU, "
         f"lds={summ['resolved_lds_mode']}, stages={cfg['num_stages']}, unroll={cfg['k_unroll']}, "
         f"ksplit={cfg['ksplit']}, {trav_str}"
         f"{', ping-pong' if cfg['ping_pong'] else ''}) -> "
@@ -77,7 +82,10 @@ def _derive_search_bounds(top_reports: List[Dict[str, Any]]) -> Dict[str, Any]:
         "block_m": sorted({c["block_m"] for c in cfgs}),
         "block_n": sorted({c["block_n"] for c in cfgs}),
         "block_k": sorted({c["block_k"] for c in cfgs}),
-        "wave_splits": sorted({f"{c['waves_m']}x{c['waves_n']}" for c in cfgs}),
+        "wave_splits": sorted({
+            f"{c['waves_m']}x{c['waves_n']}x{c['waves_k']}" if c.get("waves_k", 1) > 1 else f"{c['waves_m']}x{c['waves_n']}"
+            for c in cfgs
+        }),
         "wgs_per_cu": sorted({c["wgs_per_cu"] for c in cfgs}),
         "lds_mode": sorted({r["summary"]["resolved_lds_mode"] for r in top_reports}),
         "num_stages": sorted({c["num_stages"] for c in cfgs}),
@@ -186,7 +194,7 @@ def optimize(
     seeds: List[KernelConfig] = []
     seen_core = set()
     for _, cfg, _ in coarse_scored:
-        key = (cfg.block_m, cfg.block_n, cfg.block_k, cfg.waves_m, cfg.waves_n, cfg.wgs_per_cu, cfg.ksplit)
+        key = (cfg.block_m, cfg.block_n, cfg.block_k, cfg.waves_m, cfg.waves_n, cfg.waves_k, cfg.wgs_per_cu, cfg.ksplit)
         if key not in seen_core:
             seen_core.add(key)
             seeds.append(cfg)
@@ -207,7 +215,10 @@ def optimize(
     seen_div = set()
     for _, rep in refined_scored:
         c = rep["config"]
-        div_key = (c["block_m"], c["block_n"], c["block_k"], c["waves_m"], c["waves_n"], c["wgs_per_cu"], c["ksplit"])
+        div_key = (
+            c["block_m"], c["block_n"], c["block_k"],
+            c["waves_m"], c["waves_n"], c["waves_k"], c["wgs_per_cu"], c["ksplit"],
+        )
         if div_key in seen_div:
             continue
         seen_div.add(div_key)

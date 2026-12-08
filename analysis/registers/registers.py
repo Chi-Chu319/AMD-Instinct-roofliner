@@ -13,10 +13,10 @@ def select_mfma_shape(
     dtype_spec: Dict[str, Any],
     wave_m: float,
     wave_n: float,
-    block_k: int,
+    wave_k: float,
     preferred_m: Optional[int] = None,
 ) -> Tuple[Dict[str, int], bool]:
-    """Select the best hardware MFMA shape for (wave_m, wave_n, block_k)."""
+    """Select the best hardware MFMA shape for (wave_m, wave_n, wave_k)."""
     candidates: List[Dict[str, int]] = dtype_spec["mfma"]
     if preferred_m is not None:
         filtered = [c for c in candidates if c["m"] == preferred_m]
@@ -28,12 +28,13 @@ def select_mfma_shape(
         for c in candidates
         if wave_m >= c["m"]
         and wave_n >= c["n"]
-        and block_k >= c["k"]
+        and wave_k >= c["k"]
         and int(wave_m) == wave_m
         and int(wave_m) % c["m"] == 0
         and int(wave_n) == wave_n
         and int(wave_n) % c["n"] == 0
-        and block_k % c["k"] == 0
+        and int(wave_k) == wave_k
+        and int(wave_k) % c["k"] == 0
     ]
     if valid:
         valid.sort(
@@ -71,20 +72,39 @@ def analyze_registers(
 
     wave_m = config.block_m / config.waves_m
     wave_n = config.block_n / config.waves_n
-    mfma, mfma_ok = select_mfma_shape(dtype_spec, wave_m, wave_n, config.block_k, config.mfma_m)
+    wave_k = config.block_k / config.waves_k
+    mfma, mfma_ok = select_mfma_shape(dtype_spec, wave_m, wave_n, wave_k, config.mfma_m)
     bytes_per_reg = wave_size * 4  # 256 B per VGPR/AGPR across 64 lanes
 
     agprs = align_up(cdiv(wave_m * wave_n * acc_bytes, bytes_per_reg), gran)
-    # Peak operand VGPRs hold max(input_storage_bytes, mfma_bytes) to cover both
-    # in-kernel dequantization (mfma > input) and in-kernel quantization (input > mfma)
+
+    # Operand VGPRs:
+    # - When an operand uses LDS, VGPRs hold MFMA K-slices (double-buffered if k_unroll >= 2)
+    #   sized at max(input_bytes, mfma_bytes) for quant/dequant peak pressure.
+    # - When an operand BYPASSES LDS (e.g., B in lds_mode='a_only' or 'none'), its multi-stage
+    #   prefetch queue (`num_stages`) lives directly in VGPRs!
+    a_lds, b_lds, _ = config.resolve_lds_operands()
     reg_bufs = 2 if config.k_unroll >= 2 else 1
     a_reg_bytes = max(a_bytes, mfma_bytes)
     b_reg_bytes = max(b_bytes, mfma_bytes)
-    a_vgprs = cdiv(wave_m * mfma["k"] * a_reg_bytes, bytes_per_reg) * reg_bufs
-    b_vgprs = cdiv(wave_n * mfma["k"] * b_reg_bytes, bytes_per_reg) * reg_bufs
 
-    # 3. Global->LDS staging VGPRs (uses compact storage dtypes a_bytes / b_bytes when direct_to_lds is off)
-    a_lds, b_lds, _ = config.resolve_lds_operands()
+    if a_lds:
+        a_vgprs = cdiv(wave_m * mfma["k"] * a_reg_bytes, bytes_per_reg) * reg_bufs
+    else:
+        a_vgprs = (
+            cdiv(wave_m * wave_k * a_bytes, bytes_per_reg) * max(0, config.num_stages - 1)
+            + cdiv(wave_m * wave_k * a_reg_bytes, bytes_per_reg)
+        )
+
+    if b_lds:
+        b_vgprs = cdiv(wave_n * mfma["k"] * b_reg_bytes, bytes_per_reg) * reg_bufs
+    else:
+        b_vgprs = (
+            cdiv(wave_n * wave_k * b_bytes, bytes_per_reg) * max(0, config.num_stages - 1)
+            + cdiv(wave_n * wave_k * b_reg_bytes, bytes_per_reg)
+        )
+
+    # 3. Global->LDS staging VGPRs (uses compact storage dtypes when direct_to_lds is off)
     d2lds = bool(config.direct_to_lds and hw_spec["lds"].get("supports_direct_to_lds", False))
     if d2lds or (not a_lds and not b_lds):
         staging_vgprs = 0
@@ -102,7 +122,7 @@ def analyze_registers(
         or dt["b_dtype"] in ("fp4", "fp6", "int4")
     )
     misc_vgprs = 20 + (8 if needs_scales else 0)
-    vgprs = align_up(a_vgprs + b_vgprs + staging_vgprs + misc_vgprs, gran)
+    vgprs = align_up(a_vgprs + b_vgprs + staging_vgprs + misc_vgprs, granularity := gran)
 
     total_regs = (vgprs + agprs) if unified_pool else max(vgprs, agprs)
     max_waves_simd = min(max_waves_simd_hw, vgpr_per_simd // total_regs) if total_regs > 0 else 0
@@ -116,7 +136,10 @@ def analyze_registers(
 
     warnings: List[str] = []
     if not mfma_ok:
-        warnings.append(f"Wave tile ({wave_m}x{wave_n}) or block_k ({config.block_k}) not divisible by MFMA {mfma['m']}x{mfma['n']}x{mfma['k']}.")
+        warnings.append(
+            f"Wave tile ({wave_m}x{wave_n}x{wave_k}) not divisible by "
+            f"MFMA {mfma['m']}x{mfma['n']}x{mfma['k']}."
+        )
     if agpr_spill:
         warnings.append(f"AGPR overflow: {agprs} > {max_agpr}/wave.")
     if vgpr_spill:
@@ -132,6 +155,7 @@ def analyze_registers(
         "mfma_shape": mfma,
         "mfma_divisible": mfma_ok,
         "uses_direct_to_lds": d2lds,
+        "prefetch_in_vgpr": {"a": not a_lds, "b": not b_lds, "num_stages": config.num_stages},
         "per_wave": {
             "agprs_acc": agprs,
             "vgprs_a_operand": a_vgprs,

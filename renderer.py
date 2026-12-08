@@ -32,12 +32,20 @@ def render_analysis(report: Dict[str, Any]) -> str:
         else f"dtype={roof['mfma_dtype']}"
     )
 
+    wave_str = (
+        f"{cfg['waves_m']}x{cfg['waves_n']}x{cfg['waves_k']}"
+        if cfg.get("waves_k", 1) > 1
+        else f"{cfg['waves_m']}x{cfg['waves_n']}"
+    )
+    lds_tag = f"static {format_bytes(cap['main_loop_lds_bytes'])}" if cap.get("static_lds_operand") else f"{format_bytes(cap['single_stage_bytes'])}x{cap['lds_stages']}"
+    vb = pipe["vmem_breakdown"]
+
     lines: List[str] = [
         f"=== GEMM / MoE Roofline Analysis ({arch['name']} / {arch['sku']}, {arch['arch_family']}) ===",
         f"Workload : {mode} | M={prob['M']}, N={prob['N']}, K={prob['K']}, {dtype_str}",
         (
             f"Config   : tile={cfg['block_m']}x{cfg['block_n']}x{cfg['block_k']}, "
-            f"waves={cfg['waves_m']}x{cfg['waves_n']} ({cfg['waves_per_wg']}/WG), WGs/CU={cfg['wgs_per_cu']}, "
+            f"waves={wave_str} ({cfg['waves_per_wg']}/WG), WGs/CU={cfg['wgs_per_cu']}, "
             f"lds={summ['resolved_lds_mode']}, stages={cfg['num_stages']}, unroll={cfg['k_unroll']}, "
             f"ksplit={cfg['ksplit']}, trav={cfg['pid_traversal']}(W={cfg['group_size_m']},C={cfg['chunk_size']})"
             f"{', ping-pong' if cfg['ping_pong'] else ''}"
@@ -57,10 +65,10 @@ def render_analysis(report: Dict[str, Any]) -> str:
         f"2. Workgroup : {wg['grid']['total_wgs']} WGs ({wg['grid']['num_pid_m']}x{wg['grid']['num_pid_n']}xksplit{wg['grid']['ksplit']}x{wg['grid']['active_experts']}E) | CU_util={cm['cu_utilization'] * 100:.1f}%, rounds={cm['dispatch_rounds']}, quant_eff={cm['wave_quantization_efficiency'] * 100:.1f}%",
         f"   K-Loop    : {wg['k_loop']['num_k_iters']} iters ({wg['k_loop']['num_unrolled_k_iters']} unrolled) | splitK_oh={wg['splitk']['estimated_overhead_us']:.2f} us | streamk_hint={wg['splitk']['streamk_recommended']}",
         f"3. Registers : MFMA {reg['mfma_shape']['m']}x{reg['mfma_shape']['n']}x{reg['mfma_shape']['k']} ({reg['mfma_shape']['cycles']} cyc) | {pw['vgprs_total']}V+{pw['agprs_acc']}A={pw['total_regs_unified']}/{reg['limits']['vgpr_pool_per_simd']} | max {reg['occupancy']['max_wgs_per_cu_by_regs']} WG/CU | d2lds={reg['uses_direct_to_lds']}",
-        f"4. LDS       : mode={lds['bypass']['resolved_mode']} (req={lds['bypass']['requested_mode']}) | {format_bytes(cap['single_stage_bytes'])}x{cap['num_stages']}={format_bytes(cap['per_wg_lds_bytes'])}/WG ({cap['lds_utilization_ratio'] * 100:.1f}% of {format_bytes(cap['lds_size_bytes'])}, max {cap['max_wgs_per_cu_by_lds']} WG/CU) | conflict={lds['banks']['bank_conflict_factor']}x, read_amp={lds['traffic_per_k_tile']['read_amplification']}x",
+        f"4. LDS       : mode={lds['bypass']['resolved_mode']} (req={lds['bypass']['requested_mode']}) | {lds_tag}={format_bytes(cap['per_wg_lds_bytes'])}/WG ({cap['lds_utilization_ratio'] * 100:.1f}% of {format_bytes(cap['lds_size_bytes'])}, max {cap['max_wgs_per_cu_by_lds']} WG/CU) | conflict={lds['banks']['bank_conflict_factor']}x, read_amp={lds['traffic_per_k_tile']['read_amplification']}x",
         f"5. Cache/Mem : {cache['traversal']['policy']}(W={cache['traversal']['window_m']},C={cache['traversal']['chunk_size']}), XCD tile={cache['traversal']['supertile_m_per_xcd']}x{cache['traversal']['supertile_n_per_xcd']}, LLC_coh={cache['traversal']['llc_coherence_factor']} | L2={mh['frac_l2'] * 100:.1f}%, L3={mh['frac_l3'] * 100:.1f}%, HBM={mh['frac_hbm'] * 100:.1f}% | EffBW={format_bw(mh['effective_bw_bytes_per_sec'])}",
         f"   VMEM Time : {vd['total_vmem_time_us']:.2f} us = comp_HBM({vd['compulsory_hbm_time_us']:.2f}) + HBM_spill({vd['hbm_spill_miss_time_us']:.2f}) + L3_hit({vd['l3_hit_time_us']:.2f}) + L2_hit({vd['l2_hit_time_us']:.2f}) | dup={vd['duplication_factor']}x",
-        f"6. Pipeline  : MFMA={cyc['mfma']:.0f}, VMEM={cyc['vmem']:.0f}, LDS={cyc['lds']:.0f}, VALU={cyc['valu']:.0f} cyc ({pipe['valu_source']}) | MFMA_util={pipe['scheduling']['mfma_utilization'] * 100:.1f}% | rec_stages>={pipe['latency_hiding']['recommended_num_stages']}, ping_pong={pipe['scheduling']['ping_pong_active']}",
+        f"6. Pipeline  : MFMA={cyc['mfma']:.0f}, VMEM={cyc['vmem']:.0f}(bw={vb['vmem_bw_cycles']:.0f}/iss={vb['vmem_issue_cycles']:.0f}), LDS={cyc['lds']:.0f}, VALU={cyc['valu']:.0f} cyc ({pipe['valu_source']}) | MFMA_util={pipe['scheduling']['mfma_utilization'] * 100:.1f}% | rec_stages>={pipe['latency_hiding']['recommended_num_stages']}, ping_pong={pipe['scheduling']['ping_pong_active']}",
     ]
     if summ["warnings"]:
         lines.append(sep)

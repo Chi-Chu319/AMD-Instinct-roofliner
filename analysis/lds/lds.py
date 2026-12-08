@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 
 from analysis.types import KernelConfig, ProblemSpec
 from specs.loader import resolve_problem_dtypes
+from utils import cdiv
 
 
 def _estimate_bank_conflict_factor(
@@ -55,19 +56,59 @@ def analyze_lds(
     tile_b = config.block_n * config.block_k * b_bytes if b_lds else 0.0
     stage_bytes = tile_a + tile_b
 
+    # When only one operand uses LDS (e.g. a_only in decode MoE), num_stages is the VGPR prefetch
+    # depth of the bypassed operand. If the entire masked A slice across K fits statically in LDS
+    # (e.g. 5 KB xq in decode), LDS holds it statically (1 buffer, NOT multiplied by num_stages)!
+    k_per_split = cdiv(problem.K, config.ksplit)
+    avg_m = problem.avg_m_per_active_expert
+    eff_bm = avg_m / cdiv(avg_m, config.block_m)
+    eff_bn = problem.N / cdiv(problem.N, config.block_n)
+    static_lds = False
+    if resolved_mode == "a_only":
+        full_a_slice = eff_bm * k_per_split * a_bytes
+        if full_a_slice <= lds_size * 0.25:
+            main_lds_bytes = full_a_slice
+            lds_stages = 1
+            static_lds = True
+        else:
+            lds_stages = min(config.num_stages, 2)
+            main_lds_bytes = stage_bytes * lds_stages
+    elif resolved_mode == "b_only":
+        full_b_slice = eff_bn * k_per_split * b_bytes
+        if full_b_slice <= lds_size * 0.25:
+            main_lds_bytes = full_b_slice
+            lds_stages = 1
+            static_lds = True
+        else:
+            lds_stages = min(config.num_stages, 2)
+            main_lds_bytes = stage_bytes * lds_stages
+    elif resolved_mode == "both":
+        lds_stages = config.num_stages
+        main_lds_bytes = stage_bytes * lds_stages
+    else:
+        lds_stages = 0
+        main_lds_bytes = 0.0
+
+    # Disjoint-lifetime epilogue reduction buffer in LDS when waves_k > 1 (in-WG wave Split-K)
+    acc_bytes = dt["acc_bytes"]
+    epilogue_lds_bytes = (
+        config.block_m * config.block_n * acc_bytes * config.waves_k
+        if config.waves_k > 1
+        else 0.0
+    )
+    wg_lds = max(main_lds_bytes, epilogue_lds_bytes)
+    cu_lds = wg_lds * config.wgs_per_cu
+
+    max_stages = int(lds_size // stage_bytes) if stage_bytes > 0 else 99
+    max_wgs_cu = int(lds_size // wg_lds) if wg_lds > 0 else max_wgs_hw
+    lds_util = cu_lds / lds_size if lds_size > 0 else 0.0
+    feasible = (wg_lds <= lds_size) and (max_wgs_cu >= config.wgs_per_cu)
+
     if stage_bytes == 0.0:
-        wg_lds = cu_lds = lds_util = 0.0
-        max_stages, max_wgs_cu, feasible, conflict = 99, max_wgs_hw, True, 1.0
+        conflict = 1.0
         write_bytes = read_a = read_b = read_bytes = total_bytes = read_amp = 0.0
         write_cyc_cu = read_cyc_cu = total_cyc_cu = 0.0
     else:
-        wg_lds = stage_bytes * config.num_stages
-        cu_lds = wg_lds * config.wgs_per_cu
-        max_stages = int(lds_size // stage_bytes)
-        max_wgs_cu = int(lds_size // wg_lds)
-        lds_util = cu_lds / lds_size if lds_size > 0 else 0.0
-        feasible = (wg_lds <= lds_size) and (max_wgs_cu >= config.wgs_per_cu)
-
         conflict = max(
             _estimate_bank_conflict_factor(config.block_k, a_bytes, read_banks, bank_width, config.lds_swizzle)
             if a_lds
@@ -76,7 +117,9 @@ def analyze_lds(
             if b_lds
             else 1.0,
         )
-        write_bytes = stage_bytes
+        # If A/B is statically preloaded once before the K-loop, per-K-tile LDS writes are amortized
+        num_k_iters = max(1, cdiv(k_per_split, config.block_k))
+        write_bytes = (main_lds_bytes / num_k_iters) if static_lds else stage_bytes
         read_a = tile_a * config.waves_n
         read_b = tile_b * config.waves_m
         read_bytes = read_a + read_b
@@ -118,6 +161,10 @@ def analyze_lds(
             "tile_b_bytes": tile_b,
             "single_stage_bytes": stage_bytes,
             "num_stages": config.num_stages,
+            "lds_stages": lds_stages,
+            "static_lds_operand": static_lds,
+            "main_loop_lds_bytes": main_lds_bytes,
+            "epilogue_waves_k_lds_bytes": epilogue_lds_bytes,
             "per_wg_lds_bytes": wg_lds,
             "total_cu_lds_bytes": cu_lds,
             "max_stages_single_wg": max_stages,

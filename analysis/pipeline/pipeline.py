@@ -31,23 +31,50 @@ def analyze_pipeline(
     mfma = reg_report["mfma_shape"]
     wave_m = config.block_m / config.waves_m
     wave_n = config.block_n / config.waves_n
+    wave_k = config.block_k / config.waves_k
 
     # 1. MFMA cycles per CU per K-tile
-    mfmas_wave = (wave_m / mfma["m"]) * (wave_n / mfma["n"]) * (config.block_k / mfma["k"])
+    mfmas_wave = (wave_m / mfma["m"]) * (wave_n / mfma["n"]) * (wave_k / mfma["k"])
     mfma_cyc = (wgs_cu * waves_wg * mfmas_wave * mfma["cycles"]) / simds_per_cu
 
-    # 2. VMEM cycles per CU per K-tile (masked valid rows/cols with per-operand storage bytes)
+    # 2. VMEM cycles per CU per K-tile: max(bandwidth time, VMEM instruction-issue time)
+    # CDNA3 (gfx942) direct_to_lds is 4 B/lane (256 B/inst) vs CDNA4 (gfx950) 16 B/lane (1024 B/inst)!
     eff_bw = float(cache_report["memory_hierarchy"]["effective_bw_bytes_per_sec"])
     cu_b_per_cyc = (eff_bw / num_cus) / (clock_ghz * 1e9)
     num_pid_m = int(wg_report["grid"]["num_pid_m"])
     num_pid_n = int(wg_report["grid"]["num_pid_n"])
     eff_bm = problem.avg_m_per_active_expert / max(1, num_pid_m)
     eff_bn = problem.N / max(1, num_pid_n)
-    cu_vmem_bytes = wgs_cu * (eff_bm * a_bytes + eff_bn * b_bytes) * config.block_k
-    vmem_cyc = cu_vmem_bytes / cu_b_per_cyc if cu_b_per_cyc > 0 else 0.0
+    a_vmem_wg = eff_bm * config.block_k * a_bytes
+    b_vmem_wg = eff_bn * config.block_k * b_bytes
+    cu_vmem_bytes = wgs_cu * (a_vmem_wg + b_vmem_wg)
+    vmem_bw_cyc = cu_vmem_bytes / cu_b_per_cyc if cu_b_per_cyc > 0 else 0.0
 
-    # 3. LDS cycles per CU per K-tile
+    wave_size = int(hw_spec["wavefront_size"])
+    d2lds_active = bool(reg_report["uses_direct_to_lds"])
+    d2lds_b_per_lane = int(hw_spec["lds"].get("direct_to_lds_bytes_per_lane", 16))
+    d2lds_b_per_inst = wave_size * d2lds_b_per_lane  # 256B on gfx942, 1024B on gfx950
+    vgpr_load_b_per_inst = wave_size * 16            # 1024B (buffer_load_dwordx4)
+
+    a_lds = bool(lds_report["bypass"]["a_uses_lds"])
+    b_lds = bool(lds_report["bypass"]["b_uses_lds"])
+    d2lds_bytes_wg = (a_vmem_wg if (d2lds_active and a_lds) else 0.0) + (
+        b_vmem_wg if (d2lds_active and b_lds) else 0.0
+    )
+    vgpr_bytes_wg = (a_vmem_wg + b_vmem_wg) - d2lds_bytes_wg
+    vmem_insts_cu = wgs_cu * (
+        (d2lds_bytes_wg / d2lds_b_per_inst) + (vgpr_bytes_wg / vgpr_load_b_per_inst)
+    )
+    vmem_issue_cyc = (vmem_insts_cu * 4.0) / simds_per_cu
+    vmem_cyc = max(vmem_bw_cyc, vmem_issue_cyc)
+
+    # 3. LDS cycles per CU per K-tile (plus amortized waves_k epilogue reduction when waves_k > 1)
     lds_cyc = float(lds_report["traffic_per_k_tile"]["total_cycles_per_cu"])
+    k_iters_for_epi = max(1, int(wg_report["k_loop"]["num_k_iters"]))
+    if config.waves_k > 1:
+        epi_bytes = config.block_m * config.block_n * dt["acc_bytes"] * config.waves_k * wgs_cu
+        lds_bw = float(hw_spec["lds"]["bytes_per_cycle_per_cu"])
+        lds_cyc += (2.0 * epi_bytes / lds_bw) / k_iters_for_epi
 
     # 4. VALU cycles per CU per K-tile (user input covers quant/dequant overhead, or analytical fallback)
     if problem.valu_cycles_per_k_tile is not None:
@@ -143,6 +170,12 @@ def analyze_pipeline(
 
     return {
         "cycles_per_cu_per_k_tile": pipes,
+        "vmem_breakdown": {
+            "vmem_bw_cycles": round(vmem_bw_cyc, 2),
+            "vmem_issue_cycles": round(vmem_issue_cyc, 2),
+            "vmem_issue_bound": vmem_issue_cyc > vmem_bw_cyc,
+            "direct_to_lds_bytes_per_lane": d2lds_b_per_lane,
+        },
         "ranked_pipes": ranked_pipes,
         "valu_source": valu_src,
         "valu_cycles_per_wave": valu_wave,

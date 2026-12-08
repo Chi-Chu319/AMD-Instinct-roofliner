@@ -105,11 +105,13 @@ def analyze_workgroup(
         "waves": {
             "waves_m": config.waves_m,
             "waves_n": config.waves_n,
+            "waves_k": config.waves_k,
             "waves_per_wg": waves_per_wg,
             "threads_per_wg": waves_per_wg * int(hw_spec["wavefront_size"]),
             "total_waves": total_waves,
             "wave_tile_m": config.block_m / config.waves_m,
             "wave_tile_n": config.block_n / config.waves_n,
+            "wave_tile_k": config.block_k / config.waves_k,
         },
         "cu_mapping": {
             "num_cus": num_cus,

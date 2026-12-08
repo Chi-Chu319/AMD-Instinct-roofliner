@@ -231,6 +231,51 @@ class TestAnalysisEngine(unittest.TestCase):
         # -> A uses 4x as many operand VGPRs as B for a square 64x64 wave tile!
         self.assertEqual(r_q["registers"]["per_wave"]["vgprs_a_operand"], 4 * r_q["registers"]["per_wave"]["vgprs_b_operand"])
 
+    def test_decode_vgpr_prefetch_static_lds_and_waves_k(self) -> None:
+        # Real MoE decode scenario: M=1, E=64, top_k=8, K=5120, fp8, BN=32 with waves=(1,2,2) -> 4 waves/WG
+        prob = ProblemSpec(M=1, N=4096, K=5120, dtype="fp8", num_experts=64, top_k=8)
+        cfg_pf4 = KernelConfig(
+            block_m=16, block_n=32, block_k=256,
+            waves_m=1, waves_n=2, waves_k=2,
+            num_stages=4, lds_mode="auto",
+        )
+        cfg_pf6 = KernelConfig(
+            block_m=16, block_n=32, block_k=256,
+            waves_m=1, waves_n=2, waves_k=2,
+            num_stages=6, lds_mode="auto",
+        )
+        r4 = analyze(prob, cfg_pf4, arch="gfx950")
+        r6 = analyze(prob, cfg_pf6, arch="gfx950")
+
+        # 1. waves_k=2 on BN=32 makes 4 waves/WG cleanly feasible (wave_n=16, wave_k=128) with 0 HBM Split-K
+        self.assertTrue(r4["summary"]["feasible"])
+        self.assertTrue(r6["summary"]["feasible"])
+        self.assertEqual(r4["workgroup"]["waves"]["waves_k"], 2)
+        self.assertEqual(r4["workgroup"]["splitk"]["partial_write_bytes"], 0.0)
+
+        # 2. Bypassed B prefetches into VGPRs -> VGPRs grow with num_stages (PF=6 > PF=4),
+        #    while static xq in LDS stays ~5KB (NOT multiplied by num_stages) and registers limit occupancy!
+        self.assertEqual(r4["lds"]["bypass"]["resolved_mode"], "a_only")
+        self.assertTrue(r4["lds"]["capacity"]["static_lds_operand"])
+        self.assertEqual(r4["lds"]["capacity"]["main_loop_lds_bytes"], 5120.0)
+        self.assertEqual(r4["lds"]["capacity"]["per_wg_lds_bytes"], r6["lds"]["capacity"]["per_wg_lds_bytes"])
+        self.assertGreater(r6["registers"]["per_wave"]["vgprs_total"], r4["registers"]["per_wave"]["vgprs_total"])
+        self.assertEqual(r6["summary"]["occupancy_limiter"], "registers")
+
+    def test_direct_to_lds_issue_width_gfx942_vs_gfx950(self) -> None:
+        # gfx942 d2lds = 4 B/lane vs gfx950 d2lds = 16 B/lane -> 4x VMEM issue cycles on gfx942!
+        prob = ProblemSpec(M=4096, N=4096, K=4096, dtype="bf16")
+        cfg = KernelConfig(block_m=128, block_n=128, block_k=64, waves_m=2, waves_n=2, num_stages=1, direct_to_lds=True)
+        r942 = analyze(prob, cfg, arch="gfx942")
+        r950 = analyze(prob, cfg, arch="gfx950")
+        self.assertEqual(r942["pipeline"]["vmem_breakdown"]["direct_to_lds_bytes_per_lane"], 4)
+        self.assertEqual(r950["pipeline"]["vmem_breakdown"]["direct_to_lds_bytes_per_lane"], 16)
+        self.assertAlmostEqual(
+            r942["pipeline"]["vmem_breakdown"]["vmem_issue_cycles"],
+            4.0 * r950["pipeline"]["vmem_breakdown"]["vmem_issue_cycles"],
+            places=1,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

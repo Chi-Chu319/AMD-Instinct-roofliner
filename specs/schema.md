@@ -36,6 +36,7 @@ Hardware specifications live as JSON files in `specs/`. Variant SKUs can inherit
   - `bytes_per_cycle_per_cu`: Peak conflict-free LDS bandwidth per CU per cycle.
   - `latency_cycles`: Approximate LDS read latency in cycles.
   - `supports_direct_to_lds`: Whether hardware supports `buffer_load_lds` bypassing VGPRs.
+  - `direct_to_lds_bytes_per_lane`: Transfer width per lane for direct-to-LDS loads (`4` on CDNA3 `buffer_load_dword`, `16` on CDNA4 `buffer_load_dwordx4`).
 - `registers`:
   - `vgpr_per_simd`: Total unified register file size per SIMD (`512` on CDNA3/CDNA4).
   - `max_vgpr_per_wave`, `max_agpr_per_wave`: Per-wave architected caps (`256` each).

@@ -107,6 +107,7 @@ class KernelConfig:
     block_k: int
     waves_m: int = 2
     waves_n: int = 2
+    waves_k: int = 1       # In-WG wave Split-K (reduces K slices in LDS, zero HBM Split-K traffic)
     wgs_per_cu: int = 1
     num_stages: int = 2
     k_unroll: int = 2
@@ -130,6 +131,7 @@ class KernelConfig:
             ("block_k", self.block_k),
             ("waves_m", self.waves_m),
             ("waves_n", self.waves_n),
+            ("waves_k", self.waves_k),
             ("wgs_per_cu", self.wgs_per_cu),
             ("num_stages", self.num_stages),
             ("k_unroll", self.k_unroll),
@@ -150,7 +152,7 @@ class KernelConfig:
 
     @property
     def waves_per_wg(self) -> int:
-        return self.waves_m * self.waves_n
+        return self.waves_m * self.waves_n * self.waves_k
 
     def resolve_lds_operands(self) -> tuple[bool, bool, str]:
         """Return (a_uses_lds, b_uses_lds, resolved_mode).
@@ -192,6 +194,7 @@ class KernelConfig:
             "block_k",
             "waves_m",
             "waves_n",
+            "waves_k",
             "wgs_per_cu",
             "num_stages",
             "k_unroll",
