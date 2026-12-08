@@ -32,5 +32,5 @@ This immediately reveals 2-way vs. 3-way contention and maps directly to **HipKi
 - **VMEM is #1**: Increase tile size ($B_M, B_N$), tune HipKittens `(W, C)` to eliminate HBM cache spills, or use Split-K if CU-starved.
 - **LDS is #1 or close to #1**: Verify `lds_mode="auto"` bypasses non-shared operands, enable `lds_swizzle`, balance `waves_m × waves_n`, or grow `block_m`/`block_n`.
 - **VALU is #1**: Vectorize/fuse VALU ops or increase tile size so MFMA work ($O(B_M B_N B_K)$) outgrows VALU work.
-- **VMEM latency exposed**: Increase `num_stages` (within LDS limits) or `wgs_per_cu`.
+- **VMEM latency exposed (Little's Law)**: A CU needs `BDP = BW_CU × latency` bytes in flight to keep VMEM saturated. Both **occupancy (`wgs_per_cu`)** and **prefetch depth (`num_stages`)** contribute multiplicatively (`in_flight_slots = wgs_per_cu × num_stages - 1`). Raise `wgs_per_cu` (preferred when VGPRs/LDS are tight) or `num_stages` until `hidden_vmem_cycles >= effective_vmem_latency_cycles`.
 

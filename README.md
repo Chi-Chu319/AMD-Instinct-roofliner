@@ -58,8 +58,9 @@ Designed with a **JSON-first architecture** to guide AI agents and kernel engine
                          Top-K Configs + Search Space JSON
 ```
 
-## Subsystems
+## Subsystems & Docs
 
+- **Consolidated Memory Architecture & Little's Law Guide**: [`analysis/memory_architecture.md`](analysis/memory_architecture.md) — Layered diagram of VGPR / LDS / L2 / L3 / HBM duplicate-catching, separate `A`/`B` pools, additive VMEM time, and Little's Law (`wgs_per_cu × num_stages`).
 - **`analysis/` (Pure JSON Calculation Engine)**: Zero search logic. Given `(ProblemSpec, KernelConfig, HardwareSpec)`, returns structured JSON covering every hardware constraint, with dedicated READMEs:
   - [`analysis/roofline/README.md`](analysis/roofline/README.md) — Problem/tile AI, HBM/L3/L2 ridge points, mixed-precision `(A, B, MFMA, Out)` dtypes, MoE padding waste, regime classification.
   - [`analysis/workgroup/README.md`](analysis/workgroup/README.md) — Grid sizing, `(waves_m × waves_n × waves_k)` splits (including in-WG LDS wave Split-K with zero HBM traffic), un-capped `wgs_per_cu`, wave quantization, Split-K overhead & Stream-K hint.
@@ -70,6 +71,14 @@ Designed with a **JSON-first architecture** to guide AI agents and kernel engine
 - **`optimizer/` (Regime-Guided Multi-Factor Optimizer)**: Consumes `analysis/` JSON directly to find Top-K Pareto configurations, narrowed autotune search bounds, and agent guidance ([`optimizer/README.md`](optimizer/README.md)).
 - **`specs/` (Extensible Hardware Specs)**: Base architectures (`gfx942`, `gfx950`) + variant SKUs (`gfx942_mi308x`, `gfx950_mi350x`) using `"extends"` inheritance ([`specs/schema.md`](specs/schema.md)).
 - **`renderer.py` & `cli.py`**: Invoking from the shell grabs the JSON and either emits raw JSON (`--format json`) or renders readable terminal reports (`--format text`).
+
+### Documentation Layout
+All Markdown documentation is **co-located with the code it explains** (no separate `docs/` directory):
+- `README.md` — Repo overview, architecture diagram, CLI quick start, and Python API.
+- `specs/schema.md` — Hardware specification schema and SKU inheritance guide.
+- `analysis/memory_architecture.md` — High-level memory hierarchy & Little's Law reference spanning VMEM, L3/L2, LDS, and VGPRs.
+- `analysis/<module>/README.md` — Focused formulas, failure modes, and agent tuning tips for each sub-analyzer.
+- `optimizer/README.md` — Regime-guided 4-step search and scoring strategy.
 
 ## Quick Start
 

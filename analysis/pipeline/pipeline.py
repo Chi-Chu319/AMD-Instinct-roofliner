@@ -145,13 +145,23 @@ def analyze_pipeline(
     sec_pct = ranked_pipes[1]["pct_of_first"]
     schedule_pattern = "8_wave_ping_pong" if sec_pct >= 55.0 else "4_wave_interleave"
 
-    # Latency hiding checks (no LDS read latency to hide when LDS is bypassed)
+    # Latency hiding checks via Little's Law:
+    # Both occupancy (wgs_cu) and prefetch depth (num_stages) contribute to in-flight VMEM on a CU:
+    #   in_flight_slots = wgs_cu * num_stages - 1  (1 slot actively consumed by compute)
+    #   hidden_vmem_cycles = in_flight_slots * cyc_per_wg
     uses_lds = lds_report["bypass"]["resolved_mode"] != "none"
     vmem_lat = float(cache_report["memory_hierarchy"]["effective_vmem_latency_cycles"])
     lds_lat = float(hw_spec["lds"]["latency_cycles"]) if uses_lds else 0.0
     cyc_per_wg = dom_cyc / max(1, wgs_cu)
-    rec_stages = max(2, cdiv(vmem_lat, max(1.0, cyc_per_wg)) + 1)
-    vmem_hidden = config.num_stages >= rec_stages
+    in_flight_slots = max(0, wgs_cu * config.num_stages - 1)
+    hidden_vmem_cyc = in_flight_slots * cyc_per_wg
+    min_stages_floor = 1 if wgs_cu >= 2 else 2
+    rec_stages = max(min_stages_floor, cdiv(vmem_lat + cyc_per_wg, max(1.0, wgs_cu * cyc_per_wg)))
+    vmem_hidden = hidden_vmem_cyc >= vmem_lat
+
+    tile_vmem_bytes_1wg = a_vmem_wg + b_vmem_wg
+    in_flight_bytes_cu = in_flight_slots * tile_vmem_bytes_1wg
+    bdp_bytes_cu = cu_b_per_cyc * vmem_lat
 
     mfma_k_step = mfma_cyc / max(1.0, config.block_k / mfma["k"])
     rec_unroll = 2 if (uses_lds and lds_lat > 0.25 * mfma_k_step) else 1
@@ -162,7 +172,7 @@ def analyze_pipeline(
 
     stall = 1.0
     if not vmem_hidden:
-        unhidden = max(0.0, (vmem_lat - (config.num_stages - 1) * cyc_per_wg) / max(1.0, dom_cyc))
+        unhidden = max(0.0, (vmem_lat - hidden_vmem_cyc) / max(1.0, dom_cyc))
         stall += min(0.35, 0.5 * unhidden)
     if not lds_hidden:
         stall += 0.08
@@ -217,6 +227,10 @@ def analyze_pipeline(
         "recommended_schedule_pattern": schedule_pattern,
         "latency_hiding": {
             "effective_vmem_latency_cycles": round(vmem_lat, 1),
+            "in_flight_slots_per_cu": in_flight_slots,
+            "in_flight_bytes_per_cu": round(in_flight_bytes_cu, 1),
+            "bdp_required_bytes_per_cu": round(bdp_bytes_cu, 1),
+            "hidden_vmem_cycles": round(hidden_vmem_cyc, 1),
             "num_stages": config.num_stages,
             "recommended_num_stages": rec_stages,
             "vmem_latency_hidden": vmem_hidden,

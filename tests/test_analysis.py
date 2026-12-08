@@ -296,6 +296,40 @@ class TestAnalysisEngine(unittest.TestCase):
             places=1,
         )
 
+    def test_littles_law_occupancy_and_stages_latency_hiding(self) -> None:
+        # Both wgs_per_cu (occupancy) and num_stages (prefetch) contribute to in-flight VMEM slots
+        prob = ProblemSpec(M=1, N=4096, K=5120, dtype="fp8", num_experts=64, top_k=8)
+        base_1x1 = KernelConfig(
+            block_m=16, block_n=32, block_k=256, waves_m=1, waves_n=2, waves_k=2,
+            wgs_per_cu=1, num_stages=1, lds_mode="auto",
+        )
+        occ_4x1 = KernelConfig(
+            block_m=16, block_n=32, block_k=256, waves_m=1, waves_n=2, waves_k=2,
+            wgs_per_cu=4, num_stages=1, lds_mode="auto",
+        )
+        pf_1x4 = KernelConfig(
+            block_m=16, block_n=32, block_k=256, waves_m=1, waves_n=2, waves_k=2,
+            wgs_per_cu=1, num_stages=4, lds_mode="auto",
+        )
+        r_1x1 = analyze(prob, base_1x1, arch="gfx950")
+        r_4x1 = analyze(prob, occ_4x1, arch="gfx950")
+        r_1x4 = analyze(prob, pf_1x4, arch="gfx950")
+
+        # (1 WG x 1 stage) has 0 in-flight overlap slots -> VMEM latency exposed
+        self.assertEqual(r_1x1["pipeline"]["latency_hiding"]["in_flight_slots_per_cu"], 0)
+        self.assertFalse(r_1x1["pipeline"]["latency_hiding"]["vmem_latency_hidden"])
+
+        # (4 WGs x 1 stage) and (1 WG x 4 stages) provide identical 3 in-flight slots & hide latency!
+        self.assertEqual(r_4x1["pipeline"]["latency_hiding"]["in_flight_slots_per_cu"], 3)
+        self.assertEqual(r_1x4["pipeline"]["latency_hiding"]["in_flight_slots_per_cu"], 3)
+        self.assertTrue(r_4x1["pipeline"]["latency_hiding"]["vmem_latency_hidden"])
+        self.assertTrue(r_1x4["pipeline"]["latency_hiding"]["vmem_latency_hidden"])
+        # High occupancy (4 WGs/CU) lowers recommended_num_stages compared to 1 WG/CU
+        self.assertLess(
+            r_4x1["pipeline"]["latency_hiding"]["recommended_num_stages"],
+            r_1x1["pipeline"]["latency_hiding"]["recommended_num_stages"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
