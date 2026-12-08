@@ -30,3 +30,13 @@ Because the hardware scheduler round-robins PIDs across the 8 XCDs, HipKittens r
 2. **Window Height `W` (`group_size_m` / `window_m`) — Per-XCD L2 Tile Shape**:
    - Folds each XCD's chunk into vertical windows of height `W` (on 32-CU XCDs, `8×4` or `4×8` tiles maximize reuse while fitting in 4 MB L2).
 
+## Separate `A` and `B` Reuse Pools (Dense GEMM & MoE)
+
+`A` (activations) and `B` (weights) are tracked in **separate compulsory + duplicated pools** with masked tile loads (masked-out padding rows do not fetch from HBM):
+
+- **Pool `A`**: Compulsory = $M \cdot K \cdot b_{\text{in}}$ (unique tokens read once from HBM). Reused across `num_pid_n` N-tiles (L2 via `g_n`) and `top_k` routed experts (L3/L2).
+- **Pool `B`**: Compulsory = $E_{\text{active}} \cdot N \cdot K \cdot b_{\text{in}}$ (each active expert owns an independent weight matrix). Duplicated demand is `(num_pid_m - 1) × b_compulsory`:
+  - **Decode MoE / skinny-M (`avg_m <= BM` → `num_pid_m == 1`)**: `b_dup = 0` automatically — weights stream 100% from compulsory HBM with zero L2/L3 reuse pool (`in_reuse_pool = false`).
+  - **Long-context sorted MoE & dense GEMM (`num_pid_m > 1`)**: `B` naturally enters the L2/L3 reuse pool for intra-expert M-tile sharing (driven by `g_m`), while keeping zero cross-expert weight sharing.
+
+

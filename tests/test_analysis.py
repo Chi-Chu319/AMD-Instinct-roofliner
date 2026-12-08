@@ -173,6 +173,30 @@ class TestAnalysisEngine(unittest.TestCase):
         self.assertGreaterEqual(rp[1]["pct_of_first"], rp[2]["pct_of_first"])
         self.assertGreaterEqual(rp[2]["pct_of_first"], rp[3]["pct_of_first"])
 
+    def test_separate_ab_pools_moe_decode_vs_long_context(self) -> None:
+        # 1. Decode MoE (M=1, E=64, top_k=8 -> 8 active experts, avg_m=1 <= BM=16 -> num_pid_m=1)
+        prob_dec = ProblemSpec(M=1, N=4096, K=4096, dtype="fp8", num_experts=64, top_k=8)
+        cfg_dec = KernelConfig(block_m=16, block_n=128, block_k=128, waves_m=1, waves_n=4)
+        r_dec = analyze(prob_dec, cfg_dec, arch="gfx950")
+        pools_dec = r_dec["cache"]["operand_pools"]
+        # B has 0 duplication -> 100% compulsory HBM, NOT in reuse pool
+        self.assertFalse(pools_dec["b"]["in_reuse_pool"])
+        self.assertEqual(pools_dec["b"]["duplicated_bytes"], 0.0)
+        self.assertEqual(pools_dec["b"]["l2_hit_bytes"], 0.0)
+        self.assertEqual(pools_dec["b"]["l3_hit_bytes"], 0.0)
+        # Masked A load: only 1 valid row per expert (not 16 padded rows) -> a_wg_vmem == num_pid_n * 8 * K * 1B
+        self.assertAlmostEqual(pools_dec["a"]["wg_vmem_bytes"], 32 * 8 * 4096 * 1.0, places=1)
+        self.assertGreater(pools_dec["a"]["duplicated_bytes"], 0.0)
+
+        # 2. Long-context sorted MoE (M=4096, E=64, top_k=8 -> avg_m=512, BM=128 -> num_pid_m=4)
+        prob_lc = ProblemSpec(M=4096, N=4096, K=4096, dtype="fp8", num_experts=64, top_k=8)
+        cfg_lc = KernelConfig(block_m=128, block_n=128, block_k=128, waves_m=2, waves_n=2)
+        r_lc = analyze(prob_lc, cfg_lc, arch="gfx950")
+        pools_lc = r_lc["cache"]["operand_pools"]
+        # Sorted expert has num_pid_m=4 -> B naturally enters the L2/L3 reuse pool!
+        self.assertTrue(pools_lc["b"]["in_reuse_pool"])
+        self.assertGreater(pools_lc["b"]["l2_hit_bytes"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

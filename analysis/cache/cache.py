@@ -104,35 +104,63 @@ def analyze_cache(
         num_xcds,
     )
 
+    # 1. Per-XCD L2 working set (using masked effective tile rows/cols for A and B)
+    eff_bm = avg_m / num_pid_m
+    eff_bn = problem.N / num_pid_n
     k_win = config.block_k * max(1, config.num_stages)
-    l2_ws_xcd = (g_m * config.block_m + g_n * config.block_n) * k_win * in_bytes * exp_concurrent_xcd
+    l2_ws_xcd = (g_m * eff_bm + g_n * eff_bn) * k_win * in_bytes * exp_concurrent_xcd
     l2_fit = min(1.0, l2_xcd / l2_ws_xcd) if l2_ws_xcd > 0 else 1.0
-
-    raw_st = (g_m * g_n) * (config.block_m + config.block_n)
-    uniq_st = g_m * config.block_m + g_n * config.block_n
-    theo_l2_reuse = raw_st / uniq_st if uniq_st > 0 else 1.0
-
     sk_pen = 1.0 / (1.0 + 0.15 * (config.ksplit - 1)) if config.ksplit > 1 else 1.0
-    l2_hit_on_dup = clamp(max(0.0, 1.0 - 1.0 / theo_l2_reuse) * l2_fit * l2_loc * sk_pen, 0.0, 0.90)
 
-    compulsory_ab = (problem.total_routed_tokens * problem.K + active_experts * problem.N * problem.K) * in_bytes
+    # 2. Separate A and B compulsory + duplicated pools
+    # --- Pool A (Activations): unique M tokens compulsory; shared across top_k experts & num_pid_n ---
+    a_compulsory = problem.M * problem.K * in_bytes
+    a_wg_vmem = num_pid_n * problem.total_routed_tokens * problem.K * in_bytes
+    a_dup = max(0.0, a_wg_vmem - a_compulsory)
+
+    # Intra-XCD L2 reuse of A comes from g_n N-tiles sharing the same A rows
+    a_l2_hit_on_dup = clamp((1.0 - 1.0 / max(1, g_n)) * l2_fit * l2_loc * sk_pen, 0.0, 0.92)
+    l3_a_fit = min(1.0, l3_bytes / a_compulsory) if a_compulsory > 0 else 1.0
+    l3_a_hit_cond = clamp(max(l3_a_fit * 0.95, 0.85 * llc_coh), 0.0, 0.95)
+
+    a_l2_bytes = a_dup * a_l2_hit_on_dup
+    a_l3_bytes = (a_dup - a_l2_bytes) * l3_a_hit_cond
+    a_spill_bytes = a_dup - a_l2_bytes - a_l3_bytes
+
+    # --- Pool B (Weights): independent B_e per active expert; reused ONLY across intra-expert M-tiles ---
+    # When num_pid_m == 1 (decode MoE / skinny-M), b_dup == 0 -> 100% compulsory HBM, 0% reuse pool!
+    # When num_pid_m > 1 (sorted long-context MoE / dense GEMM), B naturally enters the L2/L3 reuse pool.
+    b_compulsory = active_experts * problem.N * problem.K * in_bytes
+    b_wg_vmem = num_pid_m * b_compulsory
+    b_dup = max(0.0, b_wg_vmem - b_compulsory)
+
+    b_l2_hit_on_dup = clamp((1.0 - 1.0 / max(1, g_m)) * l2_fit * l2_loc * sk_pen, 0.0, 0.92) if b_dup > 0 else 0.0
     chip_win = l2_ws_xcd * min(num_xcds, max(1, total_wgs))
-    l3_full_fit = min(1.0, l3_bytes / compulsory_ab) if compulsory_ab > 0 else 1.0
-    l3_wave_fit = min(1.0, l3_bytes / chip_win) if chip_win > 0 else 1.0
+    l3_b_full_fit = min(1.0, l3_bytes / b_compulsory) if b_compulsory > 0 else 1.0
+    l3_b_wave_fit = min(1.0, l3_bytes / chip_win) if chip_win > 0 else 1.0
+    # Cross-XCD L3 weight sharing exists only if multiple XCDs share the same expert (or dense GEMM)
+    xcds_per_expert = max(1.0, wgs_per_expert / max(1, cus_per_xcd * config.wgs_per_cu))
+    moe_b_xcd_share = 1.0 if not problem.is_moe else clamp((xcds_per_expert - 0.5) / max(1.0, num_xcds * 0.25), 0.10, 1.0)
+    l3_b_hit_cond = (
+        clamp(max(l3_b_full_fit * 0.92, l3_b_wave_fit * 0.85) * llc_coh * moe_b_xcd_share, 0.0, 0.95)
+        if b_dup > 0
+        else 0.0
+    )
 
-    moe_sharing = 1.0 if not problem.is_moe else clamp(1.0 / max(1.0, active_experts / num_xcds), 0.15, 0.70)
-    l3_hit_on_l2_miss = clamp(max(l3_full_fit * 0.92, l3_wave_fit * 0.85) * llc_coh * moe_sharing, 0.0, 0.95)
+    b_l2_bytes = b_dup * b_l2_hit_on_dup
+    b_l3_bytes = (b_dup - b_l2_bytes) * l3_b_hit_cond
+    b_spill_bytes = b_dup - b_l2_bytes - b_l3_bytes
 
-    # Unified Compulsory + Duplicated VMEM Traffic Decomposition
-    wg_vmem_bytes = total_wgs * cdiv(problem.K, config.ksplit) * (config.block_m + config.block_n) * in_bytes
+    # 3. Combine A and B pools into unified compulsory + duplicated VMEM time
+    compulsory_ab = a_compulsory + b_compulsory
+    wg_vmem_bytes = a_wg_vmem + b_wg_vmem
     compulsory_hbm_bytes = min(compulsory_ab, wg_vmem_bytes)
-    duplicated_bytes = max(0.0, wg_vmem_bytes - compulsory_hbm_bytes)
+    duplicated_bytes = a_dup + b_dup
     duplication_factor = wg_vmem_bytes / compulsory_hbm_bytes if compulsory_hbm_bytes > 0 else 1.0
 
-    l2_hit_bytes = duplicated_bytes * l2_hit_on_dup
-    l2_miss_dup = duplicated_bytes - l2_hit_bytes
-    l3_hit_bytes = l2_miss_dup * l3_hit_on_l2_miss
-    hbm_spill_bytes = l2_miss_dup - l3_hit_bytes
+    l2_hit_bytes = a_l2_bytes + b_l2_bytes
+    l3_hit_bytes = a_l3_bytes + b_l3_bytes
+    hbm_spill_bytes = a_spill_bytes + b_spill_bytes
 
     t_comp_us = (compulsory_hbm_bytes / hbm_bw) * 1e6
     t_spill_us = (hbm_spill_bytes / hbm_miss_bw) * 1e6
@@ -147,6 +175,16 @@ def analyze_cache(
     hbm_floor = compulsory_hbm_bytes / wg_vmem_bytes if wg_vmem_bytes > 0 else 1.0
     eff_lat = frac_l2 * l2_lat + frac_l3 * l3_lat + frac_hbm * hbm_lat
     eff_l2_reuse = 1.0 / (1.0 - frac_l2) if frac_l2 < 1.0 else 10.0
+
+    raw_st = (g_m * g_n) * (eff_bm + eff_bn)
+    uniq_st = g_m * eff_bm + g_n * eff_bn
+    theo_l2_reuse = raw_st / uniq_st if uniq_st > 0 else 1.0
+    l3_full_fit = min(1.0, l3_bytes / compulsory_ab) if compulsory_ab > 0 else 1.0
+    l3_hit_on_l2_miss = (
+        l3_hit_bytes / max(1.0, duplicated_bytes - l2_hit_bytes)
+        if duplicated_bytes > l2_hit_bytes
+        else 0.0
+    )
 
     warnings: List[str] = []
     if num_xcds > 1 and config.pid_traversal != "xcd_chunked" and total_wgs >= num_xcds:
@@ -185,6 +223,25 @@ def analyze_cache(
             "full_fit_ratio": round(l3_full_fit, 4),
             "hit_rate_on_l2_miss": round(l3_hit_on_l2_miss, 4),
             "overall_hit_rate": round(frac_l3, 4),
+        },
+        "operand_pools": {
+            "a": {
+                "compulsory_bytes": round(a_compulsory, 1),
+                "wg_vmem_bytes": round(a_wg_vmem, 1),
+                "duplicated_bytes": round(a_dup, 1),
+                "l2_hit_bytes": round(a_l2_bytes, 1),
+                "l3_hit_bytes": round(a_l3_bytes, 1),
+                "hbm_spill_bytes": round(a_spill_bytes, 1),
+            },
+            "b": {
+                "compulsory_bytes": round(b_compulsory, 1),
+                "wg_vmem_bytes": round(b_wg_vmem, 1),
+                "duplicated_bytes": round(b_dup, 1),
+                "l2_hit_bytes": round(b_l2_bytes, 1),
+                "l3_hit_bytes": round(b_l3_bytes, 1),
+                "hbm_spill_bytes": round(b_spill_bytes, 1),
+                "in_reuse_pool": b_dup > 0.0,
+            },
         },
         "vmem_decomposition": {
             "total_wg_vmem_bytes": round(wg_vmem_bytes, 1),

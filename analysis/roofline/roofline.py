@@ -47,7 +47,9 @@ def analyze_roofline(
     active_experts = problem.active_experts
     total_flops = 2.0 * routed_tokens * problem.N * problem.K
 
-    a_bytes = routed_tokens * problem.K * in_bytes
+    # Ideal compulsory HBM bytes: unique input tokens M (reused across top_k experts in cache)
+    # + independent weight matrix per active expert + routed outputs
+    a_bytes = problem.M * problem.K * in_bytes
     b_bytes = active_experts * problem.N * problem.K * in_bytes
     c_bytes = routed_tokens * problem.N * out_bytes
     ideal_total_bytes = a_bytes + b_bytes + c_bytes

@@ -34,10 +34,14 @@ def analyze_pipeline(
     mfmas_wave = (wave_m / mfma["m"]) * (wave_n / mfma["n"]) * (config.block_k / mfma["k"])
     mfma_cyc = (wgs_cu * waves_wg * mfmas_wave * mfma["cycles"]) / simds_per_cu
 
-    # 2. VMEM cycles per CU per K-tile
+    # 2. VMEM cycles per CU per K-tile (masked valid rows/cols: masked-out rows don't fetch from HBM)
     eff_bw = float(cache_report["memory_hierarchy"]["effective_bw_bytes_per_sec"])
     cu_b_per_cyc = (eff_bw / num_cus) / (clock_ghz * 1e9)
-    cu_vmem_bytes = wgs_cu * (config.block_m + config.block_n) * config.block_k * in_bytes
+    num_pid_m = int(wg_report["grid"]["num_pid_m"])
+    num_pid_n = int(wg_report["grid"]["num_pid_n"])
+    eff_bm = problem.avg_m_per_active_expert / max(1, num_pid_m)
+    eff_bn = problem.N / max(1, num_pid_n)
+    cu_vmem_bytes = wgs_cu * (eff_bm + eff_bn) * config.block_k * in_bytes
     vmem_cyc = cu_vmem_bytes / cu_b_per_cyc if cu_b_per_cyc > 0 else 0.0
 
     # 3. LDS cycles per CU per K-tile
