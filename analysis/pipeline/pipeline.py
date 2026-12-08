@@ -89,8 +89,13 @@ def analyze_pipeline(
         b_rep = config.waves_m if (b_lds and b_bytes < dt["mfma_bytes"]) else 1
         mn_rep = config.waves_k
 
-        ops_mk = a_rep * config.block_m * config.block_k * problem.valu_ops_mk
-        ops_nk = b_rep * config.block_n * config.block_k * problem.valu_ops_nk
+        # Masked pre-LDS quant / direct loads only process valid unmasked rows/cols (eff_bm / eff_bn);
+        # post-LDS per-wave MFMA fragment dequant operates on full padded wave fragments.
+        m_for_mk = eff_bm if a_rep == 1 else config.block_m
+        n_for_nk = eff_bn if b_rep == 1 else config.block_n
+
+        ops_mk = a_rep * m_for_mk * config.block_k * problem.valu_ops_mk
+        ops_nk = b_rep * n_for_nk * config.block_k * problem.valu_ops_nk
         ops_mn = mn_rep * config.block_m * config.block_n * problem.valu_ops_mn
 
         valu_cyc_mk = (wgs_cu * ops_mk) / valu_ops_per_cyc_cu

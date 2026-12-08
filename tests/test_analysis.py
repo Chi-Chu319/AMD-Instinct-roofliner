@@ -121,6 +121,12 @@ class TestAnalysisEngine(unittest.TestCase):
             places=1,
         )
 
+        # Small-M decode online A quant (a_rep == 1): only valid eff_bm rows (1), not padded BM (16), incur MK VALU
+        prob_dec_q = ProblemSpec(M=1, N=4096, K=5120, a_dtype="bf16", b_dtype="fp8", mfma_dtype="fp8", valu_ops_mk=8.0)
+        r_dec_q = analyze(prob_dec_q, KernelConfig(block_m=16, block_n=32, block_k=256, waves_m=1, waves_n=2, waves_k=2), arch="gfx950")
+        # 1 valid row * 256 BK * 8 ops / 64 ops/cyc = 32.0 cycles (not 16x = 512.0 cycles!)
+        self.assertAlmostEqual(r_dec_q["pipeline"]["valu_breakdown"]["cycles_mk"], 32.0, places=1)
+
     def test_moe_padding_and_imbalance(self) -> None:
         prob = ProblemSpec(M=128, N=4096, K=4096, dtype="fp8", num_experts=64, top_k=8, load_imbalance=1.25)
         r_small = analyze(prob, KernelConfig(block_m=16, block_n=128, block_k=128, waves_m=1, waves_n=4), arch="gfx950")
