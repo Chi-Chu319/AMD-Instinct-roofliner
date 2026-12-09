@@ -19,9 +19,11 @@ This module analyzes how workgroups (WGs / PIDs) map onto CUs and XCDs, how wave
 - **Divisibility**: `B_M / waves_m` and `B_N / waves_n` must be multiples of the MFMA instruction's `m` and `n` (typically 16 or 32).
 
 ### 3. Wave Quantization (Tail Effect)
-If the GPU can run $S = \text{num\_cus} \times \text{wgs\_per\_cu}$ workgroups concurrently, dispatching $W$ workgroups takes $R = \lceil W / S \rceil$ rounds:
+If the GPU can run $S = \text{CUs} \times (\text{WGs/CU})$ workgroups concurrently, dispatching $W$ workgroups takes $R = \lceil W / S \rceil$ rounds:
 
-$$\eta_{\text{quant}} = \frac{W}{R \cdot S}$$
+$$
+\eta_{\text{quant}} = \frac{W}{R \cdot S}
+$$
 
 - On `gfx950` (256 CUs, 1 WG/CU): 256 WGs → **100%**, 257 WGs → **50.2%**!
 - Mitigations: adjust `block_m`/`block_n`, increase `ksplit`, reduce `wgs_per_cu`, or use **Stream-K**.

@@ -11,7 +11,9 @@ This module models the CDNA3 (`gfx942`) and CDNA4 (`gfx950`) register file at th
 ## Register Breakdown per Wave
 
 1. **Accumulator AGPRs** (live for the entire K-loop):
-   $$\text{AGPR}_{\text{acc}} = \left\lceil \frac{(B_M / W_M) \cdot (B_N / W_N) \cdot b_{\text{acc}}}{256} \right\rceil$$
+   $$
+   \text{AGPR}_{\text{acc}} = \left\lceil \frac{(B_M / W_M) \cdot (B_N / W_N) \cdot b_{\text{acc}}}{256} \right\rceil
+   $$
    - Example: $256 \times 256$ tile with $2\times 4 = 8$ waves/WG → each wave owns $128 \times 64$ FP32 accumulators = **128 AGPRs**.
    - Example: $256 \times 256$ tile with $2\times 2 = 4$ waves/WG → each wave owns $128 \times 128$ FP32 accumulators = **256 AGPRs** (hits the per-wave cap!).
 
@@ -23,8 +25,12 @@ This module models the CDNA3 (`gfx942`) and CDNA4 (`gfx950`) register file at th
    - **With `direct_to_lds` (`buffer_load_lds`)**: Global memory writes straight to LDS, saving **all** staging VGPRs!
 
 4. **Occupancy Bound**:
-   $$\text{max\_waves\_per\_SIMD} = \left\lfloor \frac{512}{\text{VGPR}_{\text{wave}} + \text{AGPR}_{\text{wave}}} \right\rfloor$$
-   $$\text{max\_WGs\_per\_CU} = \left\lfloor \frac{4 \cdot \text{max\_waves\_per\_SIMD}}{W_M \cdot W_N} \right\rfloor$$
+   $$
+   \text{max waves/SIMD} = \left\lfloor \frac{512}{\text{VGPR}_{\text{wave}} + \text{AGPR}_{\text{wave}}} \right\rfloor
+   $$
+   $$
+   \text{max WGs/CU} = \left\lfloor \frac{4 \cdot (\text{max waves/SIMD})}{W_M \cdot W_N \cdot W_K} \right\rfloor
+   $$
 
 ## Tuning Guidance for Agents
 

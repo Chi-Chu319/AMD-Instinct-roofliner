@@ -14,7 +14,9 @@ Every unique byte of $A$ and $B$ must cross HBM at least once (**compulsory load
 
 Total global demand $D_{\text{vmem}} = D_{\text{compulsory}} + D_{\text{dup}}$ splits into 4 disjoint byte buckets:
 
-$$T_{\text{vmem}} = \underbrace{\frac{D_{\text{compulsory}}}{\text{BW}_{\text{HBM}}}}_{\text{compulsory floor}} + \underbrace{\frac{D_{\text{HBM\_spill}}}{\text{BW}_{\text{HBM,miss}}}}_{\text{avoidable cache misses}} + \underbrace{\frac{D_{\text{L3\_hit}}}{\text{BW}_{\text{L3}}}}_{\text{L3/MALL hits}} + \underbrace{\frac{D_{\text{L2\_hit}}}{\text{BW}_{\text{L2}}}}_{\text{L2 hits}}$$
+$$
+T_{\text{vmem}} = \underbrace{\frac{D_{\text{compulsory}}}{\text{BW}_{\text{HBM}}}}_{\text{compulsory floor}} + \underbrace{\frac{D_{\text{HBM spill}}}{\text{BW}_{\text{HBM,miss}}}}_{\text{avoidable cache misses}} + \underbrace{\frac{D_{\text{L3 hit}}}{\text{BW}_{\text{L3}}}}_{\text{L3/MALL hits}} + \underbrace{\frac{D_{\text{L2 hit}}}{\text{BW}_{\text{L2}}}}_{\text{L2 hits}}
+$$
 
 And $\text{BW}_{\text{eff}} = D_{\text{vmem}} / T_{\text{vmem}}$. With good L2+L3 hit rates on MI355X, $\text{BW}_{\text{eff}}$ reaches **16–20+ TB/s** (2×+ above raw HBM speed) because duplicated loads stay on-package!
 

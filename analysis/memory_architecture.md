@@ -90,12 +90,14 @@ Parallel execution across **waves**, **CUs**, and **XCDs** creates massive **dup
 
 Every global byte requested by workgroups ($D_{\text{vmem}} = D_{\text{compulsory}} + D_{\text{dup}}$) falls into exactly one of four mutually exclusive buckets, giving total VMEM transfer time:
 
-$$T_{\text{vmem}} = \underbrace{\frac{D_{\text{compulsory}}}{\text{BW}_{\text{HBM}}}}_{\text{compulsory HBM floor}} + \underbrace{\frac{D_{\text{HBM\_spill}}}{\text{BW}_{\text{HBM,miss}}}}_{\text{avoidable cache misses}} + \underbrace{\frac{D_{\text{L3\_hit}}}{\text{BW}_{\text{L3}}}}_{\text{L3/MALL hits}} + \underbrace{\frac{D_{\text{L2\_hit}}}{\text{BW}_{\text{L2}}}}_{\text{L2 hits}}$$
+$$
+T_{\text{vmem}} = \underbrace{\frac{D_{\text{compulsory}}}{\text{BW}_{\text{HBM}}}}_{\text{compulsory HBM floor}} + \underbrace{\frac{D_{\text{HBM spill}}}{\text{BW}_{\text{HBM,miss}}}}_{\text{avoidable cache misses}} + \underbrace{\frac{D_{\text{L3 hit}}}{\text{BW}_{\text{L3}}}}_{\text{L3/MALL hits}} + \underbrace{\frac{D_{\text{L2 hit}}}{\text{BW}_{\text{L2}}}}_{\text{L2 hits}}
+$$
 
 And realized effective bandwidth is $\text{BW}_{\text{eff}} = D_{\text{vmem}} / T_{\text{vmem}}$:
 - **Cold decode MoE**: $D_{\text{dup}} \approx 0$ → $\text{BW}_{\text{eff}} \approx \text{BW}_{\text{HBM}}$ (~6.4 TB/s achievable on MI355X).
 - **Large compute-bound GEMM with HipKittens `(W, C)`**: L2 absorbs ~75–80% and L3 absorbs ~15–20% of duplicated loads → $\text{BW}_{\text{eff}}$ reaches **16–20+ TB/s** (2×–3× above raw HBM speed!).
-- **Bad `C` (e.g., `C = 542` on 8 XCDs)**: XCDs read disjoint matrix bands → L3 hits collapse, $D_{\text{HBM\_spill}}$ explodes, and $T_{\text{vmem}}$ degrades sharply.
+- **Bad `C` (e.g., `C = 542` on 8 XCDs)**: XCDs read disjoint matrix bands → L3 hits collapse, $D_{\text{HBM spill}}$ explodes, and $T_{\text{vmem}}$ degrades sharply.
 
 VMEM execution cycles per CU also check **instruction-issue width**: `vmem_cycles = max(vmem_bw_cycles, vmem_issue_cycles)`, capturing CDNA3 (`gfx942`) `direct_to_lds` at **4 B/lane** (`buffer_load_dword`, 256 B/inst) vs. CDNA4 (`gfx950`) at **16 B/lane** (`buffer_load_dwordx4`, 1024 B/inst).
 
@@ -105,9 +107,11 @@ VMEM execution cycles per CU also check **instruction-issue width**: `vmem_cycle
 
 To keep a CU's memory pipe saturated at effective bandwidth $\text{BW}_{\text{CU}}$ across round-trip latency $L_{\text{eff}}$ (weighted across L2 ~90–100 ns, L3 ~300 ns, and HBM ~500 ns), **Little's Law** requires a minimum **Bandwidth-Delay Product (BDP)** of bytes simultaneously in flight:
 
-$$\text{BDP}_{\text{CU}} = \text{BW}_{\text{CU}} \times L_{\text{eff}}$$
+$$
+\text{BDP}_{\text{CU}} = \text{BW}_{\text{CU}} \times L_{\text{eff}}
+$$
 
-*Example (`gfx950` MI355X, 256 CUs, HBM-bound decode)*: $\text{BW}_{\text{CU}} \approx 25\text{ GB/s}$ and $L \approx 500\text{ ns}$ → **$\text{BDP}_{\text{CU}} \approx 12.5\text{ KB}$ in flight per CU**.
+*Example (`gfx950` MI355X, 256 CUs, HBM-bound decode)*: $\text{BW}_{\text{CU}} \approx 25\text{ GB/s}$ and $L \approx 500\text{ ns}$ → $\text{BDP}_{\text{CU}} \approx 12.5\text{ KB}$ in flight per CU.
 
 ### How Occupancy, Prefetch Stages, and Tile Size Multiply Together
 
