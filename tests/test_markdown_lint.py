@@ -1,4 +1,4 @@
-"""GitHub Markdown rendering linter (math underscores, display blocks, fences, links)."""
+"""GitHub Markdown rendering linter (GFM inline/display math, underscores, fences, links)."""
 
 from __future__ import annotations
 
@@ -19,60 +19,72 @@ def lint_markdown_file(rel_path: str) -> List[str]:
 
     errors: List[str] = []
     in_fence = False
-    in_display_math = False
+    in_math_fence = False
 
     for idx, line in enumerate(lines, 1):
         stripped = line.strip()
 
         if stripped.startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
+            if not in_fence:
+                in_fence = True
+                in_math_fence = stripped.startswith("```math")
+            else:
+                in_fence = False
+                in_math_fence = False
             continue
 
-        # Display math delimiters must be on their own lines for reliable GFM rendering
-        if stripped == "$$":
-            in_display_math = not in_display_math
+        if in_fence:
+            if in_math_fence and (r"\_" in line or re.search(r"\\text\{[^}]*_", line)):
+                errors.append(
+                    f"{rel_path}:{idx}: Underscore inside \\text{{...}} or escaped '\\_' in math block."
+                )
             continue
-        if "$$" in stripped and not in_display_math:
+
+        # Prefer ```math fenced blocks over $$ to avoid GFM list/underscore conflicts
+        if "$$" in stripped:
             errors.append(
-                f"{rel_path}:{idx}: Single-line '$$...$$' breaks GFM math rendering when underscores appear; put '$$' on separate lines."
+                f"{rel_path}:{idx}: Use fenced '```math' blocks instead of '$$' for reliable GFM rendering."
             )
 
-        # No underscores inside \text{...} (breaks GitHub KaTeX/MathJax or renders inconsistently)
+        # No underscores inside \text{...} in inline math
         if r"\_" in line or re.search(r"\\text\{[^}]*_", line):
             errors.append(
                 f"{rel_path}:{idx}: Underscore inside \\text{{...}} or escaped '\\_' in math mode."
             )
 
-        if not in_display_math:
-            # Strip inline code, inline math, and markdown link targets before checking prose
-            no_code = re.sub(r"`[^`]*`", "", line)
+        # Strip GitHub backtick-fenced inline math $`...`$ first, then regular inline code `...`
+        no_bt_math = re.sub(r"\$`[^`]+`\$", "", line)
+        no_code = re.sub(r"`[^`]*`", "", no_bt_math)
 
-            # Check balanced inline '$' delimiters
-            if no_code.count("$") % 2 != 0:
-                errors.append(f"{rel_path}:{idx}: Unbalanced inline '$' math delimiter.")
-
-            # Check relative .md links resolve to existing files
-            for target in re.findall(r"\[[^\]]*\]\(([^)]+\.md)(?:#[^)]*)?\)", no_code):
-                if target.startswith(("http://", "https://")):
-                    continue
-                resolved = os.path.normpath(os.path.join(os.path.dirname(abs_path), target))
-                if not os.path.exists(resolved):
-                    errors.append(f"{rel_path}:{idx}: Broken relative Markdown link '{target}'.")
-
-            # Check bare un-backticked underscore pairs in prose (GFM turns _..._ into italics)
-            prose = re.sub(r"\$[^$]*\$", "", no_code)
-            prose = re.sub(r"\[[^\]]*\]\([^)]*\)", "", prose)
-            if prose.count("_") >= 2 and not (rel_path == "README.md" and idx == 1):
+        # Any remaining plain inline $...$ containing '_' breaks GFM emphasis parsing!
+        for m in re.finditer(r"(?<!\$)\$([^$\n]+?)\$(?!\$)", no_code):
+            if "_" in m.group(1):
                 errors.append(
-                    f"{rel_path}:{idx}: Multiple bare '_' in prose may render as italics on GitHub; wrap identifiers in backticks."
+                    f"{rel_path}:{idx}: Inline math '{m.group(0)}' contains '_'; use GitHub $`...`$ syntax to prevent GFM italics mangling."
                 )
 
+        # Check balanced remaining '$' delimiters
+        if no_code.count("$") % 2 != 0:
+            errors.append(f"{rel_path}:{idx}: Unbalanced inline '$' math delimiter.")
+
+        # Check relative .md links resolve to existing files
+        for target in re.findall(r"\[[^\]]*\]\(([^)]+\.md)(?:#[^)]*)?\)", no_code):
+            if target.startswith(("http://", "https://")):
+                continue
+            resolved = os.path.normpath(os.path.join(os.path.dirname(abs_path), target))
+            if not os.path.exists(resolved):
+                errors.append(f"{rel_path}:{idx}: Broken relative Markdown link '{target}'.")
+
+        # Check bare un-backticked underscore pairs in prose (GFM turns _..._ into italics)
+        prose = re.sub(r"\$[^$]*\$", "", no_code)
+        prose = re.sub(r"\[[^\]]*\]\([^)]*\)", "", prose)
+        if prose.count("_") >= 2 and not (rel_path == "README.md" and idx == 1):
+            errors.append(
+                f"{rel_path}:{idx}: Multiple bare '_' in prose may render as italics on GitHub; wrap identifiers in backticks."
+            )
+
     if in_fence:
-        errors.append(f"{rel_path}: Unclosed fenced code block ('```').")
-    if in_display_math:
-        errors.append(f"{rel_path}: Unclosed display math block ('$$').")
+        errors.append(f"{rel_path}: Unclosed fenced code/math block ('```').")
 
     return errors
 

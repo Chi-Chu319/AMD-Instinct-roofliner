@@ -1,11 +1,11 @@
 # Workgroup Grid, Wave Splitting & Quantization (`analysis/workgroup/`)
 
-This module analyzes how workgroups (WGs / PIDs) map onto CUs and XCDs, how waves inside a WG split the $B_M \times B_N$ output tile, and how **Split-K** and **wave quantization** impact utilization.
+This module analyzes how workgroups (WGs / PIDs) map onto CUs and XCDs, how waves inside a WG split the $`B_M \times B_N`$ output tile, and how **Split-K** and **wave quantization** impact utilization.
 
 ## Key Concepts
 
 ### 1. Workgroups vs. Waves
-- A **workgroup (PID)** computes one $B_M \times B_N$ output tile (or a $K / \text{ksplit}$ slice of it).
+- A **workgroup (PID)** computes one $`B_M \times B_N`$ output tile (or a $K / \text{ksplit}$ slice of it).
 - Inside each WG, `waves_m × waves_n` wavefronts (64 lanes each on CDNA) partition the output tile so each wave owns a `(B_M / waves_m) × (B_N / waves_n)` sub-tile.
 - **Total waves per CU** = `wgs_per_cu × (waves_m × waves_n)`.
   - Example: `1 WG/CU × (2×4 = 8 waves/WG) = 8 waves/CU` enables **ping-pong scheduling** and maximizes LDS reuse per WG.
@@ -21,9 +21,9 @@ This module analyzes how workgroups (WGs / PIDs) map onto CUs and XCDs, how wave
 ### 3. Wave Quantization (Tail Effect)
 If the GPU can run $S = \text{CUs} \times (\text{WGs/CU})$ workgroups concurrently, dispatching $W$ workgroups takes $R = \lceil W / S \rceil$ rounds:
 
-$$
+```math
 \eta_{\text{quant}} = \frac{W}{R \cdot S}
-$$
+```
 
 - On `gfx950` (256 CUs, 1 WG/CU): 256 WGs → **100%**, 257 WGs → **50.2%**!
 - Mitigations: adjust `block_m`/`block_n`, increase `ksplit`, reduce `wgs_per_cu`, or use **Stream-K**.

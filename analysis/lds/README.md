@@ -27,5 +27,5 @@ When an operand has **zero inter-wave sharing** (typical in **decode / skinny-M 
 ## Bank Conflicts & Read Amplification
 
 - **Bank conflicts**: Unswizzled power-of-two row strides cause **1.25×–2.0×** bank-conflict stalls. Enable `lds_swizzle=True` (XOR swizzle or row padding).
-- **Read amplification**: For operands routed through LDS, total LDS reads = $W_N \cdot \text{TileA} + W_M \cdot \text{TileB}$. Balanced wave splits (`2×2`, `2×4`, `4×2`) minimize DS pressure.
+- **Read amplification**: For operands routed through LDS, total LDS reads = $`W_N \cdot \text{TileA} + W_M \cdot \text{TileB}`$. Balanced wave splits (`2×2`, `2×4`, `4×2`) minimize DS pressure.
 

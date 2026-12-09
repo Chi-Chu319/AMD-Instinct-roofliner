@@ -4,9 +4,9 @@ This module computes per-CU execution cycles for all four hardware pipes per K-t
 
 ## The 4 Execution Pipes (Per CU, Per K-Tile)
 
-1. **MFMA (Matrix Core)**: $O(B_M B_N B_K)$ cycles based on the hardware MFMA instruction shape & issue latency.
+1. **MFMA (Matrix Core)**: $`O(B_M B_N B_K)`$ cycles based on the hardware MFMA instruction shape & issue latency.
 2. **VMEM (Unified Compulsory + Duplicated Global Memory)**: Driven by the additive effective bandwidth from `analysis/cache/` (`compulsory HBM + HBM cache spills + L3 hits + L2 hits`).
-3. **DS / LDS**: Driven by `analysis/lds/`, reflecting tile-size stress ($O((B_M + B_N) B_K)$), wave-split read amplification, CDNA4 32-bank write vs. 64-bank read asymmetry, and **automatic bypass (`0` cycles)** when operands have no inter-wave sharing.
+3. **DS / LDS**: Driven by `analysis/lds/`, reflecting tile-size stress ($`O((B_M + B_N) B_K)`$), wave-split read amplification, CDNA4 32-bank write vs. 64-bank read asymmetry, and **automatic bypass (`0` cycles)** when operands have no inter-wave sharing.
 4. **VALU (Tile-Responsive Hot-Loop Model)**:
    - Hardware peak VALU throughput is **64 32-bit VALU ops/cycle/CU** (4 SIMDs × 16 lanes/cycle on CDNA3 & CDNA4).
    - Accepts per-element hot-loop VALU op counts across the three tile domains:
@@ -29,8 +29,8 @@ This immediately reveals 2-way vs. 3-way contention and maps directly to **HipKi
 
 ## Tuning Guidance for Agents
 
-- **VMEM is #1**: Increase tile size ($B_M, B_N$), tune HipKittens `(W, C)` to eliminate HBM cache spills, or use Split-K if CU-starved.
+- **VMEM is #1**: Increase tile size ($`B_M, B_N`$), tune HipKittens `(W, C)` to eliminate HBM cache spills, or use Split-K if CU-starved.
 - **LDS is #1 or close to #1**: Verify `lds_mode="auto"` bypasses non-shared operands, enable `lds_swizzle`, balance `waves_m × waves_n`, or grow `block_m`/`block_n`.
-- **VALU is #1**: Vectorize/fuse VALU ops or increase tile size so MFMA work ($O(B_M B_N B_K)$) outgrows VALU work.
+- **VALU is #1**: Vectorize/fuse VALU ops or increase tile size so MFMA work ($`O(B_M B_N B_K)`$) outgrows VALU work.
 - **VMEM latency exposed (Little's Law)**: A CU needs `BDP = BW_CU × latency` bytes in flight to keep VMEM saturated. Both **occupancy (`wgs_per_cu`)** and **prefetch depth (`num_stages`)** contribute multiplicatively (`in_flight_slots = wgs_per_cu × num_stages - 1`). Raise `wgs_per_cu` (preferred when VGPRs/LDS are tight) or `num_stages` until `hidden_vmem_cycles >= effective_vmem_latency_cycles`.
 

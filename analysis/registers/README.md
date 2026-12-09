@@ -11,9 +11,9 @@ This module models the CDNA3 (`gfx942`) and CDNA4 (`gfx950`) register file at th
 ## Register Breakdown per Wave
 
 1. **Accumulator AGPRs** (live for the entire K-loop):
-   $$
+   ```math
    \text{AGPR}_{\text{acc}} = \left\lceil \frac{(B_M / W_M) \cdot (B_N / W_N) \cdot b_{\text{acc}}}{256} \right\rceil
-   $$
+   ```
    - Example: $256 \times 256$ tile with $2\times 4 = 8$ waves/WG → each wave owns $128 \times 64$ FP32 accumulators = **128 AGPRs**.
    - Example: $256 \times 256$ tile with $2\times 2 = 4$ waves/WG → each wave owns $128 \times 128$ FP32 accumulators = **256 AGPRs** (hits the per-wave cap!).
 
@@ -21,16 +21,16 @@ This module models the CDNA3 (`gfx942`) and CDNA4 (`gfx950`) register file at th
    - Each wave holds operand fragments for the MFMA instruction's $K$-slice (`mfma.k`), sized at **`max(a_bytes, mfma_bytes)`** for A and **`max(b_bytes, mfma_bytes)`** for B (covering peak register usage for both in-kernel dequantization and in-kernel quantization), multiplied by `2` when register double-buffering (`k_unroll >= 2`) overlaps LDS loads with MFMA execution.
 
 3. **Global-to-LDS Staging VGPRs**:
-   - **Without `direct_to_lds`**: VMEM loads land in VGPRs before `ds_write`, adding $\lceil \frac{(B_M + B_N) B_K b_{\text{in}}}{256 \cdot W} \rceil$ VGPRs per wave — often causing register spills for large tiles.
+   - **Without `direct_to_lds`**: VMEM loads land in VGPRs before `ds_write`, adding $`\lceil \frac{(B_M + B_N) B_K b_{\text{in}}}{256 \cdot W} \rceil`$ VGPRs per wave — often causing register spills for large tiles.
    - **With `direct_to_lds` (`buffer_load_lds`)**: Global memory writes straight to LDS, saving **all** staging VGPRs!
 
 4. **Occupancy Bound**:
-   $$
+   ```math
    \text{max waves/SIMD} = \left\lfloor \frac{512}{\text{VGPR}_{\text{wave}} + \text{AGPR}_{\text{wave}}} \right\rfloor
-   $$
-   $$
+   ```
+   ```math
    \text{max WGs/CU} = \left\lfloor \frac{4 \cdot (\text{max waves/SIMD})}{W_M \cdot W_N \cdot W_K} \right\rfloor
-   $$
+   ```
 
 ## Tuning Guidance for Agents
 

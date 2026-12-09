@@ -12,13 +12,13 @@ Every unique byte of $A$ and $B$ must cross HBM at least once (**compulsory load
 
 ## Additive VMEM Transfer Time Model
 
-Total global demand $D_{\text{vmem}} = D_{\text{compulsory}} + D_{\text{dup}}$ splits into 4 disjoint byte buckets:
+Total global demand $`D_{\text{vmem}} = D_{\text{compulsory}} + D_{\text{dup}}`$ splits into 4 disjoint byte buckets:
 
-$$
+```math
 T_{\text{vmem}} = \underbrace{\frac{D_{\text{compulsory}}}{\text{BW}_{\text{HBM}}}}_{\text{compulsory floor}} + \underbrace{\frac{D_{\text{HBM spill}}}{\text{BW}_{\text{HBM,miss}}}}_{\text{avoidable cache misses}} + \underbrace{\frac{D_{\text{L3 hit}}}{\text{BW}_{\text{L3}}}}_{\text{L3/MALL hits}} + \underbrace{\frac{D_{\text{L2 hit}}}{\text{BW}_{\text{L2}}}}_{\text{L2 hits}}
-$$
+```
 
-And $\text{BW}_{\text{eff}} = D_{\text{vmem}} / T_{\text{vmem}}$. With good L2+L3 hit rates on MI355X, $\text{BW}_{\text{eff}}$ reaches **16–20+ TB/s** (2×+ above raw HBM speed) because duplicated loads stay on-package!
+And $`\text{BW}_{\text{eff}} = D_{\text{vmem}} / T_{\text{vmem}}`$. With good L2+L3 hit rates on MI355X, $`\text{BW}_{\text{eff}}`$ reaches **16–20+ TB/s** (2×+ above raw HBM speed) because duplicated loads stay on-package!
 
 ## HipKittens Algorithm 1: Two-Knob XCD Swizzling (`W`, `C`)
 
@@ -36,8 +36,8 @@ Because the hardware scheduler round-robins PIDs across the 8 XCDs, HipKittens r
 
 `A` (activations) and `B` (weights) are tracked in **separate compulsory + duplicated pools** with masked tile loads (masked-out padding rows do not fetch from HBM):
 
-- **Pool `A`**: Compulsory = $M \cdot K \cdot b_{\text{in}}$ (unique tokens read once from HBM). Reused across `num_pid_n` N-tiles (L2 via `g_n`) and `top_k` routed experts (L3/L2).
-- **Pool `B`**: Compulsory = $E_{\text{active}} \cdot N \cdot K \cdot b_{\text{in}}$ (each active expert owns an independent weight matrix). Duplicated demand is `(num_pid_m - 1) × b_compulsory`:
+- **Pool `A`**: Compulsory = $`M \cdot K \cdot b_{\text{in}}`$ (unique tokens read once from HBM). Reused across `num_pid_n` N-tiles (L2 via `g_n`) and `top_k` routed experts (L3/L2).
+- **Pool `B`**: Compulsory = $`E_{\text{active}} \cdot N \cdot K \cdot b_{\text{in}}`$ (each active expert owns an independent weight matrix). Duplicated demand is `(num_pid_m - 1) × b_compulsory`:
   - **Decode MoE / skinny-M (`avg_m <= BM` → `num_pid_m == 1`)**: `b_dup = 0` automatically — weights stream 100% from compulsory HBM with zero L2/L3 reuse pool (`in_reuse_pool = false`).
   - **Long-context sorted MoE & dense GEMM (`num_pid_m > 1`)**: `B` naturally enters the L2/L3 reuse pool for intra-expert M-tile sharing (driven by `g_m`), while keeping zero cross-expert weight sharing.
 
