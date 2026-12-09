@@ -133,7 +133,7 @@ python3 cli.py analyze -M 1 -N 4096 -K 5120 --dtype fp8 --arch gfx950 -E 64 --to
 |---|---|
 | **Problem** | `-M`, `-N`, `-K`, `--arch` (`gfx942`, `gfx942_mi308x`, `gfx950`, `gfx950_mi350x`, or JSON path) |
 | **Dtypes** | `--dtype` (homogeneous shorthand), `--a-dtype`, `--b-dtype`, `--mfma-dtype`, `--out-dtype` |
-| **MoE** | `-E / --num-experts`, `--top-k`, `--load-imbalance` |
+| **MoE** | `-E / --num-experts`, `--top-k`, `--shared-experts`, `--load-imbalance` |
 | **Hot-Loop VALU** | `--valu-ops-mk` (A tile), `--valu-ops-nk` (B tile), `--valu-ops-mn` (acc tile per K-tile) |
 | **Kernel Config (`analyze`)** | `--block-m/n/k`, `--waves-m/n/k`, `--wgs-per-cu`, `--num-stages`, `--k-unroll`, `--ksplit`, `--pid-traversal`, `--window-m`, `--chunk-size`, `--lds-mode`, `--ping-pong`, `--no-direct-to-lds`, `--no-lds-swizzle`, `--mfma-m` |
 | **Output** | `--format text\|json`, `--top-k-configs`, `--compact-json` |

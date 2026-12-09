@@ -61,8 +61,14 @@ def analyze_roofline(
     tile_bytes = (config.block_m * a_bytes + config.block_n * b_bytes) * config.block_k
     ai_tile = tile_flops / tile_bytes
 
-    avg_m = problem.avg_m_per_active_expert
-    m_pad_eff = avg_m / (cdiv(avg_m, config.block_m) * config.block_m)
+    # Weighted M-tile padding efficiency across routed experts (avg_m_routed) and shared experts (m = M)
+    num_pid_m_routed = cdiv(problem.avg_m_per_routed_expert, config.block_m)
+    num_pid_m_shared = cdiv(problem.M, config.block_m) if problem.shared_experts > 0 else 0
+    total_m_tiles = (
+        problem.active_routed_experts * num_pid_m_routed
+        + problem.shared_experts * num_pid_m_shared
+    )
+    m_pad_eff = routed_tokens / (total_m_tiles * config.block_m)
     n_pad_eff = problem.N / (cdiv(problem.N, config.block_n) * config.block_n)
     k_padded = cdiv(cdiv(problem.K, config.ksplit), config.block_k) * config.block_k * config.ksplit
     k_pad_eff = problem.K / k_padded
@@ -89,7 +95,7 @@ def analyze_roofline(
     else:
         tile_regime = "compute_bound"
 
-    est_wgs = active_experts * cdiv(avg_m, config.block_m) * cdiv(problem.N, config.block_n) * config.ksplit
+    est_wgs = total_m_tiles * cdiv(problem.N, config.block_n) * config.ksplit
     cu_underutilized = est_wgs < int(hw_spec["num_cus"])
 
     return {

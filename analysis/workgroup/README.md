@@ -33,3 +33,6 @@ If the GPU can run $S = \text{CUs} \times (\text{WGs/CU})$ workgroups concurrent
 - **Costs**:
   1. Extra HBM traffic: writing `ksplit` FP32 partial outputs + a reduction pass.
   2. Shorter K-loop (`num_k_iters = ceil(K / (ksplit * BK))`): if `num_k_iters` drops below ~4–8, pipeline prologue/epilogue overhead reduces efficiency.
+
+### 5. Heterogeneous MoE Tail Synchronization (Shared + Routed Experts)
+When fusing heterogeneous workloads in one grid (e.g., slower MXFP4 routed experts + faster FP8 shared experts), order identical slow→fast slots on every XCD (e.g., `routed 0..k-1 → shared`) so all XCDs hit the fast tail simultaneously with zero straggler CUs.

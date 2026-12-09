@@ -330,6 +330,39 @@ class TestAnalysisEngine(unittest.TestCase):
             r_1x1["pipeline"]["latency_hiding"]["recommended_num_stages"],
         )
 
+    def test_row_major_xcd_aliasing_cross_expert_token_l2_and_shared_experts(self) -> None:
+        # 1. MI308X (4 XCDs) row_major aliasing: num_pid_n=36 (36%4==0) pins cleanly vs num_pid_n=18 (18%4==2)
+        p_36 = ProblemSpec(M=512, N=36 * 64, K=4096, dtype="bf16")
+        p_18 = ProblemSpec(M=512, N=18 * 64, K=4096, dtype="bf16")
+        c_row = KernelConfig(block_m=64, block_n=64, block_k=64, waves_m=2, waves_n=2, pid_traversal="row_major")
+        r_36 = analyze(p_36, c_row, arch="gfx942_mi308x")
+        r_18 = analyze(p_18, c_row, arch="gfx942_mi308x")
+        self.assertGreater(
+            r_36["cache"]["traversal"]["xcd_locality_factor"],
+            r_18["cache"]["traversal"]["xcd_locality_factor"],
+        )
+
+        # 2. Cross-expert token L2 reuse + DeepSeek-style shared_experts on MI308X:
+        # M=32, E=64, top_k=6 -> avg_m_routed = 3 <= BM=16 (routed b_dup == 0),
+        # while shared_experts=2 sees M=32 -> num_pid_m_shared = 2 (shared B enters L2/L3 reuse pool!)
+        p_ds = ProblemSpec(
+            M=32, N=4096, K=4096, dtype="fp8",
+            num_experts=64, top_k=6, shared_experts=2,
+        )
+        c_ds = KernelConfig(
+            block_m=16, block_n=128, block_k=64, waves_m=1, waves_n=4,
+            pid_traversal="xcd_chunked", group_size_m=4, chunk_size=32,
+        )
+        r_ds = analyze(p_ds, c_ds, arch="gfx942_mi308x")
+        pools = r_ds["cache"]["operand_pools"]
+        # Routed weights stay out of reuse pool (avg_m_routed=3 <= 16), shared weights enter reuse pool!
+        self.assertFalse(pools["b"]["routed_in_reuse_pool"])
+        self.assertTrue(pools["b"]["shared_in_reuse_pool"])
+        self.assertGreater(pools["b"]["shared_l2_hit_bytes"], 0.0)
+        # Token A has cross-expert fan-out > g_n and stays >90% L2-resident
+        self.assertGreater(pools["a"]["l2_fanout"], r_ds["cache"]["traversal"]["supertile_n_per_xcd"])
+        self.assertGreater(pools["a"]["l2_hit_bytes"] / pools["a"]["duplicated_bytes"], 0.90)
+
 
 if __name__ == "__main__":
     unittest.main()

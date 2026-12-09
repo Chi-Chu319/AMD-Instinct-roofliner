@@ -83,8 +83,8 @@ Parallel execution across **waves**, **CUs**, and **XCDs** creates massive **dup
 | Workload | Pool `A` (Activations) | Pool `B` (Weights) |
 |---|---|---|
 | **Dense GEMM** (`E=1`) | Reused `num_pid_n×` across N-tiles (L2 via `g_n`, L3 via `C`). | Reused `num_pid_m×` across M-tiles (L2 via `g_m`, L3 via `C`). |
-| **Decode MoE** (`M=1..16`, `avg_m <= BM`) | Reused `top_k × num_pid_n×` (stays hot in L2/L3; masked to `eff_bm` rows). | `num_pid_m == 1` → **`b_dup = 0` automatically!** 100% compulsory HBM, zero L2/L3 weight reuse. |
-| **Long-Context Sorted MoE** (`avg_m >> BM`) | Reused `top_k × num_pid_n×` across N-tiles and experts. | `num_pid_m > 1` → enters L2/L3 reuse pool for **intra-expert** M-tile sharing (`g_m`), with zero cross-expert weight sharing. |
+| **Decode MoE** (`M=1..16`, `avg_m_routed <= BM`) | Reused `(top_k + shared) × num_pid_n×` (~95–99% L2-resident when token-local on XCD; masked to `eff_bm` rows). | Routed: `num_pid_m_routed == 1` → **`b_routed_dup = 0`** (100% HBM; sweep `(expert, N)` for DRAM row-buffer streaming). Shared (`shared_experts > 0`): processes all `M` tokens (`num_pid_m_shared = ceil(M / BM)`), entering L2/L3 reuse once `M > BM`. |
+| **Long-Context Sorted MoE** (`avg_m_routed >> BM`) | Reused `(top_k + shared) × num_pid_n×` across N-tiles and experts. | Both routed (`num_pid_m_routed > 1`) and shared weights enter the L2/L3 reuse pool for intra-expert M-tile sharing (`g_m`), with zero cross-expert weight sharing. |
 
 ### Additive VMEM Transfer Time
 

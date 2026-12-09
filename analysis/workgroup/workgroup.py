@@ -26,13 +26,21 @@ def analyze_workgroup(
     max_waves_per_cu_hw = int(reg_spec["max_waves_per_simd"]) * simds_per_cu
     max_wgs_per_cu_hw = int(reg_spec["max_wgs_per_cu"])
 
+    active_routed = problem.active_routed_experts
+    shared_experts = problem.shared_experts
     active_experts = problem.active_experts
-    avg_m = problem.avg_m_per_active_expert
 
-    num_pid_m = cdiv(avg_m, config.block_m)
+    num_pid_m_routed = cdiv(problem.avg_m_per_routed_expert, config.block_m)
+    num_pid_m_shared = cdiv(problem.M, config.block_m) if shared_experts > 0 else 0
     num_pid_n = cdiv(problem.N, config.block_n)
-    wgs_per_expert = num_pid_m * num_pid_n * config.ksplit
-    total_wgs = active_experts * wgs_per_expert
+
+    wgs_per_routed_expert = num_pid_m_routed * num_pid_n * config.ksplit
+    wgs_per_shared_expert = num_pid_m_shared * num_pid_n * config.ksplit
+    total_m_tiles = active_routed * num_pid_m_routed + shared_experts * num_pid_m_shared
+    total_wgs = total_m_tiles * num_pid_n * config.ksplit
+    # Keep num_pid_m as routed M-tiles (equals dense M-tiles when shared_experts == 0)
+    num_pid_m = num_pid_m_routed
+    wgs_per_expert = wgs_per_routed_expert
 
     waves_per_wg = config.waves_per_wg
     total_waves = total_wgs * waves_per_wg
@@ -95,11 +103,16 @@ def analyze_workgroup(
         "feasible": slots_feasible,
         "grid": {
             "active_experts": active_experts,
+            "active_routed_experts": active_routed,
+            "shared_experts": shared_experts,
             "num_pid_m": num_pid_m,
+            "num_pid_m_shared": num_pid_m_shared,
             "num_pid_n": num_pid_n,
+            "total_m_tiles": total_m_tiles,
             "hottest_pid_m": hottest_pid_m,
             "ksplit": config.ksplit,
             "wgs_per_expert": wgs_per_expert,
+            "wgs_per_shared_expert": wgs_per_shared_expert,
             "total_wgs": total_wgs,
         },
         "waves": {

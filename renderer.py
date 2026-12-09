@@ -13,8 +13,9 @@ def render_analysis(report: Dict[str, Any]) -> str:
     roof, wg, reg = report["roofline"], report["workgroup"], report["registers"]
     lds, cache, pipe = report["lds"], report["cache"], report["pipeline"]
     sep = "-" * 68
+    sh_tag = f", shared={prob['shared_experts']}" if prob.get("shared_experts", 0) > 0 else ""
     mode = (
-        f"MoE (E={prob['num_experts']}, top_k={prob['top_k']}, avg_M/exp={prob['avg_m_per_active_expert']})"
+        f"MoE (E={prob['num_experts']}, top_k={prob['top_k']}{sh_tag}, avg_M/exp={prob['avg_m_per_active_expert']})"
         if prob["is_moe"]
         else "Dense GEMM"
     )
@@ -84,8 +85,9 @@ def render_optimization(result: Dict[str, Any]) -> str:
     arch, prob = result["arch"], result["problem"]
     s1, s2 = result["step1_regime"], result["step2_strategy"]
     sep = "=" * 72
+    sh_tag = f", shared={prob['shared_experts']}" if prob.get("shared_experts", 0) > 0 else ""
     mode = (
-        f"MoE (E={prob['num_experts']}, top_k={prob['top_k']}, avg_M/exp={prob['avg_m_per_active_expert']})"
+        f"MoE (E={prob['num_experts']}, top_k={prob['top_k']}{sh_tag}, avg_M/exp={prob['avg_m_per_active_expert']})"
         if prob["is_moe"]
         else "Dense GEMM"
     )

@@ -36,9 +36,14 @@ Because the hardware scheduler round-robins PIDs across the 8 XCDs, HipKittens r
 
 `A` (activations) and `B` (weights) are tracked in **separate compulsory + duplicated pools** with masked tile loads (masked-out padding rows do not fetch from HBM):
 
-- **Pool `A`**: Compulsory = $`M \cdot K \cdot b_{\text{in}}`$ (unique tokens read once from HBM). Reused across `num_pid_n` N-tiles (L2 via `g_n`) and `top_k` routed experts (L3/L2).
-- **Pool `B`**: Compulsory = $`E_{\text{active}} \cdot N \cdot K \cdot b_{\text{in}}`$ (each active expert owns an independent weight matrix). Duplicated demand is `(num_pid_m - 1) × b_compulsory`:
-  - **Decode MoE / skinny-M (`avg_m <= BM` → `num_pid_m == 1`)**: `b_dup = 0` automatically — weights stream 100% from compulsory HBM with zero L2/L3 reuse pool (`in_reuse_pool = false`).
-  - **Long-context sorted MoE & dense GEMM (`num_pid_m > 1`)**: `B` naturally enters the L2/L3 reuse pool for intra-expert M-tile sharing (driven by `g_m`), while keeping zero cross-expert weight sharing.
+- **Pool `A`**: Compulsory = $`M \cdot K \cdot b_{\text{in}}`$ (unique tokens read once from HBM). Unified L2 reuse fan-out is `g_n × tok_exp_on_xcd` (for dense GEMM `tok_exp_on_xcd = 1` → `g_n`; for token-local MoE on an XCD, `x[t]` stays ~95–99% L2-resident across all `top_k + shared_experts` experts).
+- **Pool `B` (Routed + Shared Experts)**:
+  - **Routed experts** (`avg_m_routed`): Compulsory = $`E_{\text{active}} \cdot N \cdot K \cdot b_{\text{in}}`$, duplicated = `(num_pid_m_routed - 1) × b_routed_compulsory`. In decode MoE (`avg_m_routed <= BM` → `num_pid_m_routed == 1`), `b_routed_dup = 0` automatically (`routed_in_reuse_pool = false`). In long-context sorted MoE (`num_pid_m_routed > 1`), routed weights enter the L2/L3 reuse pool for intra-expert sharing (`g_m`).
+  - **Shared experts** (`shared_experts > 0`, DeepSeek/Qwen-style): Always process all `M` tokens (`num_pid_m_shared = ceil(M / BM)`), so shared weights enter the L2/L3 reuse pool (`shared_in_reuse_pool = true`) as soon as `M > BM`, even while routed weights stay cold in HBM.
+
+## Non-Cache Traversal & Aliasing Notes
+
+- **`row_major` XCD Aliasing**: Under hardware round-robin (`xcd = (m * num_pid_n + n) % num_xcds`), vertical column pinning scales with `gcd(num_pid_n, num_xcds) / num_xcds` (e.g., `num_pid_n = 36` on 4-XCD MI308X gives exact pinning, whereas `18` aliases by 2× and `57` on 8 XCDs gives worst-case scattering).
+- **DRAM Row-Buffer Streaming When `b_dup == 0`**: In MoE decode with zero weight reuse, sweep `N` contiguously inside each expert (`(expert, N)`) rather than interleaving `(N, expert)` across concurrent experts on an XCD; sequential weight bursts preserve HBM channel/row-buffer efficiency even when L2 hit rate is unchanged.
 
 

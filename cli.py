@@ -29,8 +29,9 @@ def _add_problem_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--out-dtype", type=str, default=None, help="Output storage dtype for C")
     parser.add_argument("--arch", type=str, default="gfx950", help="Target hardware spec name or JSON path")
-    parser.add_argument("-E", "--num-experts", type=int, default=1, help="MoE expert count (>1 enables MoE mode)")
+    parser.add_argument("-E", "--num-experts", type=int, default=1, help="MoE routed expert count (>1 enables MoE mode)")
     parser.add_argument("--top-k", type=int, default=1, help="MoE top-k routed experts per token")
+    parser.add_argument("--shared-experts", type=int, default=0, help="Always-active shared experts (each processes all M tokens)")
     parser.add_argument("--load-imbalance", type=float, default=1.0, help="MoE routing skew multiplier (>= 1.0)")
     parser.add_argument("--valu-ops-mk", type=float, default=0.0, help="Hot-loop VALU ops per A (BM x BK) element")
     parser.add_argument("--valu-ops-nk", type=float, default=0.0, help="Hot-loop VALU ops per B (BN x BK) element")
@@ -50,6 +51,7 @@ def _problem_from_args(args: argparse.Namespace) -> ProblemSpec:
         out_dtype=args.out_dtype,
         num_experts=args.num_experts,
         top_k=args.top_k,
+        shared_experts=args.shared_experts,
         load_imbalance=args.load_imbalance,
         valu_ops_mk=args.valu_ops_mk,
         valu_ops_nk=args.valu_ops_nk,

@@ -41,9 +41,9 @@ def analyze_pipeline(
     # CDNA3 (gfx942) direct_to_lds is 4 B/lane (256 B/inst) vs CDNA4 (gfx950) 16 B/lane (1024 B/inst)!
     eff_bw = float(cache_report["memory_hierarchy"]["effective_bw_bytes_per_sec"])
     cu_b_per_cyc = (eff_bw / num_cus) / (clock_ghz * 1e9)
-    num_pid_m = int(wg_report["grid"]["num_pid_m"])
+    total_m_tiles = int(wg_report["grid"]["total_m_tiles"])
     num_pid_n = int(wg_report["grid"]["num_pid_n"])
-    eff_bm = problem.avg_m_per_active_expert / max(1, num_pid_m)
+    eff_bm = problem.total_routed_tokens / max(1, total_m_tiles)
     eff_bn = problem.N / max(1, num_pid_n)
     a_vmem_wg = eff_bm * config.block_k * a_bytes
     b_vmem_wg = eff_bn * config.block_k * b_bytes

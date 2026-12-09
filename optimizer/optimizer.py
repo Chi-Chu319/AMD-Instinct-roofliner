@@ -169,6 +169,7 @@ def optimize(
         "is_moe": problem.is_moe,
         "num_experts": problem.num_experts,
         "top_k": problem.top_k,
+        "shared_experts": problem.shared_experts,
         "avg_m_per_active_expert": round(problem.avg_m_per_active_expert, 2),
         "a_dtype": dt["a_dtype"],
         "b_dtype": dt["b_dtype"],

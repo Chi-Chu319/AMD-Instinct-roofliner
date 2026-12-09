@@ -27,6 +27,7 @@ class ProblemSpec:
     out_dtype: Optional[str] = None
     num_experts: int = 1
     top_k: int = 1
+    shared_experts: int = 0  # DeepSeek/Qwen-style always-active shared experts (each sees all M tokens)
     load_imbalance: float = 1.0
     valu_ops_mk: float = 0.0  # Hot-loop VALU ops per element of A (BM x BK) per K-tile
     valu_ops_nk: float = 0.0  # Hot-loop VALU ops per element of B (BN x BK) per K-tile
@@ -41,6 +42,8 @@ class ProblemSpec:
             raise ValueError(
                 f"top_k must satisfy 1 <= top_k <= num_experts, got top_k={self.top_k}, E={self.num_experts}"
             )
+        if self.shared_experts < 0:
+            raise ValueError(f"shared_experts must be >= 0, got {self.shared_experts}")
         if self.load_imbalance < 1.0:
             raise ValueError(f"load_imbalance must be >= 1.0, got {self.load_imbalance}")
         for name, val in (
@@ -58,17 +61,34 @@ class ProblemSpec:
 
     @property
     def is_moe(self) -> bool:
-        return self.num_experts > 1
+        return self.num_experts > 1 or self.shared_experts > 0
 
     @property
-    def total_routed_tokens(self) -> int:
+    def routed_only_tokens(self) -> int:
         return self.M * self.top_k
 
     @property
-    def active_experts(self) -> int:
-        if not self.is_moe:
+    def shared_only_tokens(self) -> int:
+        return self.M * self.shared_experts
+
+    @property
+    def total_routed_tokens(self) -> int:
+        """Total token-expert assignments (routed + shared)."""
+        return self.routed_only_tokens + self.shared_only_tokens
+
+    @property
+    def active_routed_experts(self) -> int:
+        if self.num_experts <= 1:
             return 1
-        return min(self.num_experts, self.total_routed_tokens)
+        return min(self.num_experts, self.routed_only_tokens)
+
+    @property
+    def active_experts(self) -> int:
+        return self.active_routed_experts + self.shared_experts
+
+    @property
+    def avg_m_per_routed_expert(self) -> float:
+        return self.routed_only_tokens / self.active_routed_experts
 
     @property
     def avg_m_per_active_expert(self) -> float:
@@ -76,12 +96,15 @@ class ProblemSpec:
 
     @property
     def hottest_m_per_expert(self) -> float:
-        return min(float(self.M), self.avg_m_per_active_expert * self.load_imbalance)
+        routed_hot = min(float(self.M), self.avg_m_per_routed_expert * self.load_imbalance)
+        return max(routed_hot, float(self.M)) if self.shared_experts > 0 else routed_hot
 
     def to_dict(self) -> Dict[str, Any]:
         data = asdict(self)
         data["is_moe"] = self.is_moe
+        data["active_routed_experts"] = self.active_routed_experts
         data["active_experts"] = self.active_experts
+        data["avg_m_per_routed_expert"] = round(self.avg_m_per_routed_expert, 2)
         data["avg_m_per_active_expert"] = round(self.avg_m_per_active_expert, 2)
         return data
 
@@ -98,6 +121,7 @@ class ProblemSpec:
             "out_dtype",
             "num_experts",
             "top_k",
+            "shared_experts",
             "load_imbalance",
             "valu_ops_mk",
             "valu_ops_nk",

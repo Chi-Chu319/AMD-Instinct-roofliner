@@ -76,7 +76,10 @@ def _candidate_wave_splits(
 def _candidate_ksplits(
     problem: ProblemSpec, bm: int, bn: int, bk: int, num_cus: int, problem_regime: str
 ) -> List[int]:
-    base_wgs = problem.active_experts * cdiv(problem.avg_m_per_active_expert, bm) * cdiv(problem.N, bn)
+    m_tiles = problem.active_routed_experts * cdiv(problem.avg_m_per_routed_expert, bm) + (
+        problem.shared_experts * cdiv(problem.M, bm) if problem.shared_experts > 0 else 0
+    )
+    base_wgs = m_tiles * cdiv(problem.N, bn)
     if problem_regime == "memory_bound" or base_wgs < num_cus:
         candidates = [1, 2, 4, 8, 16]
     elif base_wgs < 2 * num_cus:
