@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from analysis.analyzer import analyze
 from analysis.roofline.roofline import analyze_roofline
 from analysis.types import KernelConfig, ProblemSpec
-from optimizer.search_space import (
+from optimizer.gemm_search_space import (
     generate_coarse_candidates,
     generate_refined_candidates,
 )

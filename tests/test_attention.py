@@ -8,7 +8,7 @@ import sys
 import unittest
 
 from analysis.attention import AttentionKernelConfig, AttentionProblemSpec, analyze_attention
-from attn_renderer import render_attention_analysis, render_attention_optimization
+from renderers.attention import render_attention_analysis, render_attention_optimization
 from optimizer.attn_optimizer import optimize_attention
 
 

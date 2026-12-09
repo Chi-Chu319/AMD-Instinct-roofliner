@@ -44,8 +44,8 @@ Designed with a **JSON-first architecture** to guide AI agents and kernel engine
 +----------------------------------------+   +---------------------------------+
 |   REGIME-GUIDED OPTIMIZER (optimizer/) |   |      DIRECT CONSUMERS           |
 |   Consumes ONLY analysis JSON          |   |                                 |
-|                                        |   |  * cli.py + renderer.py         |
-|   1. Classify regime (mem vs compute)  |   |    Human-readable reports       |
+|                                        |   |  * gemm_cli.py / attn_cli.py +  |
+|   1. Classify regime (mem vs compute)  |   |    renderers/ (text reports)    |
 |   2. Phase A: Pruned tile, (Wm,Wn,Wk), |   |                                 |
 |      un-capped WGs/CU, Split-K -> Top20|   |  * AI Agents / Kernel Tuners    |
 |   3. Phase B: Refine stages (PF 1..6), |   |    Raw JSON (--format json)     |
@@ -68,11 +68,11 @@ Designed with a **JSON-first architecture** to guide AI agents and kernel engine
   - [`analysis/lds/README.md`](analysis/lds/README.md) — Selective LDS bypass (`auto` / `a_only` / `b_only` / `none`), static decode LDS buffer, disjoint-lifetime `waves_k` epilogue reduction buffer, CDNA4 32W/64R bank asymmetry, bank conflicts & XOR swizzle.
   - [`analysis/cache/README.md`](analysis/cache/README.md) — Separate `A` & `B` compulsory + duplicated pools (decode MoE vs. long-context sorted MoE), masked VMEM loads, additive VMEM time (`compulsory HBM + HBM spills + L3 hits + L2 hits`), and HipKittens `(W, C)` XCD swizzling.
   - [`analysis/pipeline/README.md`](analysis/pipeline/README.md) — Sorted 4-pipe `% of #1` model (**MFMA / VMEM / LDS / VALU**), CDNA3 (4 B/lane) vs. CDNA4 (16 B/lane) `direct_to_lds` VMEM issue cycles, hot-loop per-element `--valu-ops-mk/nk/mn` (64 ops/cyc/CU), and HipKittens `8_wave_ping_pong` vs. `4_wave_interleave` scheduling.
-  - [`analysis/attention/README.md`](analysis/attention/README.md) — Forward Attention engine (MHA/GQA, cross-attention `Sq != Skv`, causal XCD-per-head load balancing, `v_dtype="none"` for MLA/shared KV, FlashDecoding `split_kv`, and 1/4-rate `v_exp_f32` online softmax VALU).
+  - [`analysis/attention/README.md`](analysis/attention/README.md) — Forward Attention engine (MHA/GQA, cross-attention `Sq != Skv`, causal XCD-per-head load balancing, `v_dtype="none"` for MLA/shared KV, FlashDecoding `split_kv`, and CDNA3/CDNA4 `v_exp_f32` online softmax VALU).
 - **`optimizer/` (Regime-Guided Multi-Factor Optimizers)**:
-  - `optimizer/optimizer.py` (GEMM/MoE) & `optimizer/attn_optimizer.py` (Attention) — consume `analysis/` JSON directly to find Top-K Pareto configs, narrowed autotune search bounds, and agent guidance ([`optimizer/README.md`](optimizer/README.md)).
+  - `optimizer/gemm_optimizer.py` (GEMM/MoE) & `optimizer/attn_optimizer.py` (Attention) — consume `analysis/` JSON directly to find Top-K Pareto configs, narrowed autotune search bounds, and agent guidance ([`optimizer/README.md`](optimizer/README.md)).
 - **`specs/` (Extensible Hardware Specs)**: Base architectures (`gfx942`, `gfx950`) + variant SKUs (`gfx942_mi308x`, `gfx950_mi350x`) using `"extends"` inheritance ([`specs/schema.md`](specs/schema.md)).
-- **`cli.py` / `attn_cli.py` & Renderers**: Shell invocations grab the JSON and either emit raw JSON (`--format json`) or render readable terminal reports (`--format text`).
+- **`gemm_cli.py` / `attn_cli.py` & `renderers/`**: Thin CLI entrypoints and terminal renderers (`renderers/gemm.py`, `renderers/attention.py`) that emit raw JSON (`--format json`) or human-readable reports (`--format text`).
 
 ### Documentation Layout
 All Markdown documentation is **co-located with the code it explains** (no separate `docs/` directory):
@@ -88,44 +88,44 @@ Zero third-party dependencies (Python 3.10+ standard library only).
 
 ### List available hardware specs
 ```bash
-python3 cli.py list-specs
+python3 gemm_cli.py list-specs
 ```
 
 ### Optimize a dense GEMM (Compute-Bound FP4 on `gfx950`)
 ```bash
-python3 cli.py optimize -M 16384 -N 16384 -K 16384 --dtype fp4 --arch gfx950
+python3 gemm_cli.py optimize -M 16384 -N 16384 -K 16384 --dtype fp4 --arch gfx950
 ```
 
 ### Optimize a memory-bound / skinny-M GEMM (with Split-K & hot-loop VALU ops)
 ```bash
-python3 cli.py optimize -M 32 -N 8192 -K 8192 --dtype bf16 --arch gfx942 --valu-ops-nk 4
+python3 gemm_cli.py optimize -M 32 -N 8192 -K 8192 --dtype bf16 --arch gfx942 --valu-ops-nk 4
 ```
 
 ### Optimize a mixed-precision W4A16 GEMM (in-kernel dequant with per-element VALU ops)
 ```bash
-python3 cli.py optimize -M 32 -N 4096 -K 8192 --a-dtype bf16 --b-dtype int4 \
+python3 gemm_cli.py optimize -M 32 -N 4096 -K 8192 --a-dtype bf16 --b-dtype int4 \
   --mfma-dtype bf16 --out-dtype bf16 --valu-ops-nk 6 --arch gfx942
 ```
 
 ### Optimize an MoE workload (`E=64`, `top_k=8`)
 ```bash
 # Decode MoE (M=1 token, weights stream from HBM, LDS bypass active)
-python3 cli.py optimize -M 1 -N 4096 -K 5120 --dtype fp8 --arch gfx950 -E 64 --top-k 8
+python3 gemm_cli.py optimize -M 1 -N 4096 -K 5120 --dtype fp8 --arch gfx950 -E 64 --top-k 8
 
 # Long-context sorted MoE (M=4096 tokens, B weights share L2/L3 within each expert)
-python3 cli.py optimize -M 4096 -N 4096 -K 4096 --dtype fp8 --arch gfx950 -E 64 --top-k 8
+python3 gemm_cli.py optimize -M 4096 -N 4096 -K 4096 --dtype fp8 --arch gfx950 -E 64 --top-k 8
 ```
 
 ### Analyze a specific kernel config (JSON or text)
 ```bash
 # Compute-bound FP4 with HipKittens (W=8, C=32) XCD swizzling & ping-pong
-python3 cli.py analyze -M 16384 -N 16384 -K 16384 --dtype fp4 --arch gfx950 \
+python3 gemm_cli.py analyze -M 16384 -N 16384 -K 16384 --dtype fp4 --arch gfx950 \
   --block-m 256 --block-n 256 --block-k 256 \
   --waves-m 2 --waves-n 4 --wgs-per-cu 1 --num-stages 2 --k-unroll 2 \
   --pid-traversal xcd_chunked --window-m 8 --chunk-size 32 --lds-mode auto --ping-pong --format json
 
 # MoE decode with in-WG wave Split-K (waves=1x2x2) & VGPR prefetch (stages=4)
-python3 cli.py analyze -M 1 -N 4096 -K 5120 --dtype fp8 --arch gfx950 -E 64 --top-k 8 \
+python3 gemm_cli.py analyze -M 1 -N 4096 -K 5120 --dtype fp8 --arch gfx950 -E 64 --top-k 8 \
   --block-m 16 --block-n 32 --block-k 256 --waves-m 1 --waves-n 2 --waves-k 2 --num-stages 4
 ```
 
@@ -171,7 +171,7 @@ report_json = analyze(problem, best_cfg, arch="gfx942")
 
 ## Roadmap
 
-- **Shared Consolidated Dispatcher / Backward Attention (Future)**: Explore consolidating `cli.py` / `attn_cli.py` under a single multi-workload dispatcher and adding optional fused backward-pass / sparse-attention extensions on top of `analysis/core/`.
+- **Backward Attention / Additional Kernel Families (Future)**: Add optional fused backward-pass / sparse-attention extensions on top of `analysis/core/`.
 
 ## Running Tests
 

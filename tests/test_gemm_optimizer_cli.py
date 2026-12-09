@@ -9,7 +9,7 @@ import unittest
 
 from analysis import ProblemSpec
 from optimizer import optimize
-from renderer import render_optimization
+from renderers.gemm import render_optimization
 
 
 class TestOptimizerAndCLI(unittest.TestCase):
@@ -47,13 +47,13 @@ class TestOptimizerAndCLI(unittest.TestCase):
 
     def test_cli_json_and_text_output(self) -> None:
         out = subprocess.check_output(
-            [sys.executable, "cli.py", "list-specs", "--format", "json"], text=True
+            [sys.executable, "gemm_cli.py", "list-specs", "--format", "json"], text=True
         )
         self.assertGreaterEqual(len(json.loads(out)), 4)
 
         out_ana = subprocess.check_output(
             [
-                sys.executable, "cli.py", "analyze",
+                sys.executable, "gemm_cli.py", "analyze",
                 "-M", "8192", "-N", "8192", "-K", "8192",
                 "--block-m", "128", "--block-n", "128", "--block-k", "64",
                 "--dtype", "bf16", "--arch", "gfx942", "--format", "json",
@@ -64,7 +64,7 @@ class TestOptimizerAndCLI(unittest.TestCase):
 
         out_opt = subprocess.check_output(
             [
-                sys.executable, "cli.py", "optimize",
+                sys.executable, "gemm_cli.py", "optimize",
                 "-M", "4096", "-N", "4096", "-K", "4096",
                 "--dtype", "fp8", "--arch", "gfx950",
                 "--top-k-configs", "3", "--compact-json", "--format", "json",
@@ -77,7 +77,7 @@ class TestOptimizerAndCLI(unittest.TestCase):
 
         out_text = subprocess.check_output(
             [
-                sys.executable, "cli.py", "analyze",
+                sys.executable, "gemm_cli.py", "analyze",
                 "-M", "16384", "-N", "16384", "-K", "16384",
                 "--block-m", "256", "--block-n", "256", "--block-k", "256",
                 "--dtype", "fp4", "--format", "text",
@@ -90,7 +90,7 @@ class TestOptimizerAndCLI(unittest.TestCase):
     def test_optimize_mixed_precision_w4a16_cli(self) -> None:
         out = subprocess.check_output(
             [
-                sys.executable, "cli.py", "optimize",
+                sys.executable, "gemm_cli.py", "optimize",
                 "-M", "32", "-N", "4096", "-K", "8192",
                 "--a-dtype", "bf16", "--b-dtype", "int4", "--mfma-dtype", "bf16", "--out-dtype", "bf16",
                 "--valu-ops-nk", "6", "--arch", "gfx942",
@@ -107,7 +107,7 @@ class TestOptimizerAndCLI(unittest.TestCase):
 
 
     def test_optimizer_uncapped_wgs_per_cu_and_waves_k(self) -> None:
-        from optimizer.search_space import generate_coarse_candidates
+        from optimizer.gemm_search_space import generate_coarse_candidates
         from specs import load_spec
 
         prob = ProblemSpec(M=1, N=4096, K=5120, dtype="fp8", num_experts=64, top_k=8)

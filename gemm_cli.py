@@ -9,8 +9,8 @@ from typing import Any, Dict, List, Optional
 
 from analysis.analyzer import analyze
 from analysis.types import KernelConfig, ProblemSpec
-from optimizer.optimizer import optimize
-from renderer import render_analysis, render_optimization
+from optimizer.gemm_optimizer import optimize
+from renderers.gemm import render_analysis, render_optimization
 from specs.loader import list_specs, load_spec
 
 
@@ -61,7 +61,7 @@ def _problem_from_args(args: argparse.Namespace) -> ProblemSpec:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="cli.py",
+        prog="gemm_cli.py",
         description="ASM-level ROCm GEMM/MoE roofline analysis & multi-factor optimizer",
     )
     sub = parser.add_subparsers(dest="command", required=True)
