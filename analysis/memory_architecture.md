@@ -1,6 +1,6 @@
 # Memory Architecture & Latency Hiding Model
 
-This document is the consolidated high-level guide to how `gemm_roofline_analysis` models the AMD CDNA3 (`gfx942`) and CDNA4 (`gfx950`) memory hierarchy—from **HBM** through **L3 (MALL/LLC)**, **L2**, **LDS**, and **VGPRs**—and how **Little's Law** governs concurrency (`wgs_per_cu`) and prefetch depth (`num_stages`).
+This document is the consolidated high-level guide to how `AMD-Instinct-roofliner` models the AMD CDNA3 (`gfx942`) and CDNA4 (`gfx950`) memory hierarchy—from **HBM** through **L3 (MALL/LLC)**, **L2**, **LDS**, and **VGPRs**—and how **Little's Law** governs concurrency (`wgs_per_cu`) and prefetch depth (`num_stages`).
 
 > For per-module implementation details and formulas, see:
 > [`cache/README.md`](cache/README.md) · [`lds/README.md`](lds/README.md) · [`registers/README.md`](registers/README.md) · [`pipeline/README.md`](pipeline/README.md)

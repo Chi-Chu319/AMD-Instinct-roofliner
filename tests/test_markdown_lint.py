@@ -78,7 +78,7 @@ def lint_markdown_file(rel_path: str) -> List[str]:
         # Check bare un-backticked underscore pairs in prose (GFM turns _..._ into italics)
         prose = re.sub(r"\$[^$]*\$", "", no_code)
         prose = re.sub(r"\[[^\]]*\]\([^)]*\)", "", prose)
-        if prose.count("_") >= 2 and not (rel_path == "README.md" and idx == 1):
+        if prose.count("_") >= 2:
             errors.append(
                 f"{rel_path}:{idx}: Multiple bare '_' in prose may render as italics on GitHub; wrap identifiers in backticks."
             )

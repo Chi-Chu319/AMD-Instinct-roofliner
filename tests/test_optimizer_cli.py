@@ -45,7 +45,7 @@ class TestOptimizerAndCLI(unittest.TestCase):
         self.assertEqual(res["arch"]["num_cus"], 80)
         self.assertTrue(res["top_configs"][0]["summary"]["feasible"])
 
-    def test_cli_json_and_legacy_wrapper(self) -> None:
+    def test_cli_json_and_text_output(self) -> None:
         out = subprocess.check_output(
             [sys.executable, "cli.py", "list-specs", "--format", "json"], text=True
         )
@@ -75,16 +75,16 @@ class TestOptimizerAndCLI(unittest.TestCase):
         self.assertEqual(len(opt_parsed["top_configs"]), 3)
         self.assertNotIn("analysis", opt_parsed["top_configs"][0])
 
-        out_legacy = subprocess.check_output(
+        out_text = subprocess.check_output(
             [
-                sys.executable, "gemm_roofline_analysis.py",
+                sys.executable, "cli.py", "analyze",
                 "-M", "16384", "-N", "16384", "-K", "16384",
-                "--BLOCK_SIZE_M", "256", "--BLOCK_SIZE_N", "256", "--BLOCK_SIZE_K", "256",
-                "--dtype", "fp4",
+                "--block-m", "256", "--block-n", "256", "--block-k", "256",
+                "--dtype", "fp4", "--format", "text",
             ],
             text=True,
         )
-        self.assertIn("GEMM / MoE Roofline Analysis", out_legacy)
+        self.assertIn("GEMM / MoE Roofline Analysis", out_text)
 
 
     def test_optimize_mixed_precision_w4a16_cli(self) -> None:

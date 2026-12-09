@@ -1,6 +1,6 @@
-# gemm_roofline_analysis
+# AMD-Instinct-roofliner
 
-ASM-level ROCm GEMM & MoE roofline analysis and multi-factor hyperparameter optimization engine for AMD CDNA3 (`gfx942`) and CDNA4 (`gfx950`) GPUs.
+ASM-level roofline analysis and multi-factor hyperparameter optimization engine for **AMD Instinct™** CDNA3 (`gfx942`) and CDNA4 (`gfx950`) GPUs — currently covering **GEMM & MoE** workloads.
 
 Designed with a **JSON-first architecture** to guide AI agents and kernel engineers during hyperparameter tuning across any stack (ASM, HIP/CK, Triton).
 
@@ -8,8 +8,8 @@ Designed with a **JSON-first architecture** to guide AI agents and kernel engine
 
 ```text
 +------------------------------------------------------------------------------+
-|                         GEMM / MoE ROOFLINE ANALYSIS                         |
-|           ASM-Level Analytical Engine & Optimizer for AMD CDNA3/4            |
+|                            AMD-INSTINCT-ROOFLINER                            |
+|       ASM-Level Analytical Engine & Optimizer for AMD CDNA3/4 GPUs           |
 +------------------------------------------------------------------------------+
 
   +-------------------------+    +-------------------------+    +-------------+
@@ -138,12 +138,6 @@ python3 cli.py analyze -M 1 -N 4096 -K 5120 --dtype fp8 --arch gfx950 -E 64 --to
 | **Kernel Config (`analyze`)** | `--block-m/n/k`, `--waves-m/n/k`, `--wgs-per-cu`, `--num-stages`, `--k-unroll`, `--ksplit`, `--pid-traversal`, `--window-m`, `--chunk-size`, `--lds-mode`, `--ping-pong`, `--no-direct-to-lds`, `--no-lds-swizzle`, `--mfma-m` |
 | **Output** | `--format text\|json`, `--top-k-configs`, `--compact-json` |
 
-### Backward-compatible legacy command
-```bash
-python3 gemm_roofline_analysis.py -M 16384 -N 16384 -K 16384 \
-  --BLOCK_SIZE_M 256 --BLOCK_SIZE_N 256 --BLOCK_SIZE_K 256 --dtype fp4
-```
-
 ## Python API (for Agents & Automation)
 
 ```python
@@ -160,6 +154,10 @@ opt_json = optimize(problem, arch="gfx942", top_k=5)
 best_cfg = KernelConfig.from_dict(opt_json["top_configs"][0]["config"])
 report_json = analyze(problem, best_cfg, arch="gfx942")
 ```
+
+## Roadmap
+
+- **Attention Module (Planned)**: Add a dedicated Attention roofline module (MHA/GQA/MLA, prefill & decode) built on top of the same shared hardware specs and core analyzer primitives (registers, LDS, cache hierarchy, and 4-pipe balance) used by GEMM/MoE, paired with either a consolidated optimizer or workload-specific optimizers depending on invocation.
 
 ## Running Tests
 
