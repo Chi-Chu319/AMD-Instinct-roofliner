@@ -1,5 +1,7 @@
-"""Regime-guided multi-factor GEMM/MoE hyperparameter optimizer."""
+"""Regime-guided multi-factor GEMM/MoE and Attention optimizers."""
 
+from optimizer.attn_optimizer import optimize_attention
 from optimizer.optimizer import optimize
 
-__all__ = ["optimize"]
+__all__ = ["optimize", "optimize_attention"]
+

@@ -53,6 +53,8 @@
     },
     "valu": {
         "ops_per_cycle_per_cu": 64,
+        "packed_ops_per_cycle_per_cu": 128,
+        "exp_ops_per_cycle_per_cu": 32,
         "issue_cycles_per_wave": 4,
         "default_overhead_cycles_per_k_tile": 32
     },

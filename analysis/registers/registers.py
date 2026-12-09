@@ -84,7 +84,8 @@ def analyze_registers(
     # - When an operand BYPASSES LDS (e.g., B in lds_mode='a_only' or 'none'), its multi-stage
     #   prefetch queue (`num_stages`) lives directly in VGPRs!
     a_lds, b_lds, _ = config.resolve_lds_operands()
-    reg_bufs = 2 if config.k_unroll >= 2 else 1
+    # Only double-buffer MFMA K-slices when wave_k contains > 1 MFMA K-step
+    reg_bufs = 2 if (config.k_unroll >= 2 and wave_k > mfma["k"]) else 1
     a_reg_bytes = max(a_bytes, mfma_bytes)
     b_reg_bytes = max(b_bytes, mfma_bytes)
 
@@ -115,14 +116,7 @@ def analyze_registers(
         )
         staging_vgprs = cdiv(lds_stage_bytes / config.waves_per_wg, bytes_per_reg)
 
-    # Extra VGPR headroom for scale factors / in-kernel quant-dequant temporaries
-    needs_scales = (
-        dt["is_mixed_precision"]
-        or dt["a_dtype"] in ("fp4", "fp6", "int4")
-        or dt["b_dtype"] in ("fp4", "fp6", "int4")
-    )
-    misc_vgprs = 20 + (8 if needs_scales else 0)
-    vgprs = align_up(a_vgprs + b_vgprs + staging_vgprs + misc_vgprs, granularity := gran)
+    vgprs = align_up(a_vgprs + b_vgprs + staging_vgprs, gran)
 
     total_regs = (vgprs + agprs) if unified_pool else max(vgprs, agprs)
     max_waves_simd = min(max_waves_simd_hw, vgpr_per_simd // total_regs) if total_regs > 0 else 0
@@ -147,7 +141,13 @@ def analyze_registers(
     if pool_overflow:
         warnings.append(f"Unified reg pool overflow: {total_regs} > {vgpr_per_simd}/SIMD.")
     if not (vgpr_spill or agpr_spill or pool_overflow) and max_wgs_cu < config.wgs_per_cu:
-        warnings.append(f"Reg-limited occupancy: max {max_wgs_cu} WG/CU < requested {config.wgs_per_cu}.")
+        req_waves_simd = cdiv(config.wgs_per_cu * config.waves_per_wg, simds_per_cu)
+        reg_budget = vgpr_per_simd // max(1, req_waves_simd)
+        warnings.append(
+            f"Reg-limited occupancy: {total_regs} regs/wave ({vgprs}V+{agprs}A) allows {max_waves_simd} wave/SIMD "
+            f"(max {max_wgs_cu} WG/CU), but {config.wgs_per_cu} WG x {config.waves_per_wg} waves needs "
+            f"{req_waves_simd} waves/SIMD (<= {reg_budget} regs/wave)."
+        )
 
     reg_util = min(1.0, (total_regs * (config.waves_per_wg * config.wgs_per_cu / simds_per_cu)) / vgpr_per_simd)
     return {
@@ -161,7 +161,6 @@ def analyze_registers(
             "vgprs_a_operand": a_vgprs,
             "vgprs_b_operand": b_vgprs,
             "vgprs_gmem_staging": staging_vgprs,
-            "vgprs_misc_and_scales": misc_vgprs,
             "vgprs_total": vgprs,
             "total_regs_unified": total_regs,
         },

@@ -1,6 +1,6 @@
 # AMD-Instinct-roofliner
 
-ASM-level roofline analysis and multi-factor hyperparameter optimization engine for **AMD Instinct™** CDNA3 (`gfx942`) and CDNA4 (`gfx950`) GPUs — currently covering **GEMM & MoE** workloads.
+ASM-level roofline analysis and multi-factor hyperparameter optimization engine for **AMD Instinct™** CDNA3 (`gfx942`) and CDNA4 (`gfx950`) GPUs — covering **GEMM, MoE, and Forward Attention** (MHA, GQA, Cross-Attention, Causal, and MLA).
 
 Designed with a **JSON-first architecture** to guide AI agents and kernel engineers during hyperparameter tuning across any stack (ASM, HIP/CK, Triton).
 
@@ -68,9 +68,11 @@ Designed with a **JSON-first architecture** to guide AI agents and kernel engine
   - [`analysis/lds/README.md`](analysis/lds/README.md) — Selective LDS bypass (`auto` / `a_only` / `b_only` / `none`), static decode LDS buffer, disjoint-lifetime `waves_k` epilogue reduction buffer, CDNA4 32W/64R bank asymmetry, bank conflicts & XOR swizzle.
   - [`analysis/cache/README.md`](analysis/cache/README.md) — Separate `A` & `B` compulsory + duplicated pools (decode MoE vs. long-context sorted MoE), masked VMEM loads, additive VMEM time (`compulsory HBM + HBM spills + L3 hits + L2 hits`), and HipKittens `(W, C)` XCD swizzling.
   - [`analysis/pipeline/README.md`](analysis/pipeline/README.md) — Sorted 4-pipe `% of #1` model (**MFMA / VMEM / LDS / VALU**), CDNA3 (4 B/lane) vs. CDNA4 (16 B/lane) `direct_to_lds` VMEM issue cycles, hot-loop per-element `--valu-ops-mk/nk/mn` (64 ops/cyc/CU), and HipKittens `8_wave_ping_pong` vs. `4_wave_interleave` scheduling.
-- **`optimizer/` (Regime-Guided Multi-Factor Optimizer)**: Consumes `analysis/` JSON directly to find Top-K Pareto configurations, narrowed autotune search bounds, and agent guidance ([`optimizer/README.md`](optimizer/README.md)).
+  - [`analysis/attention/README.md`](analysis/attention/README.md) — Forward Attention engine (MHA/GQA, cross-attention `Sq != Skv`, causal XCD-per-head load balancing, `v_dtype="none"` for MLA/shared KV, FlashDecoding `split_kv`, and 1/4-rate `v_exp_f32` online softmax VALU).
+- **`optimizer/` (Regime-Guided Multi-Factor Optimizers)**:
+  - `optimizer/optimizer.py` (GEMM/MoE) & `optimizer/attn_optimizer.py` (Attention) — consume `analysis/` JSON directly to find Top-K Pareto configs, narrowed autotune search bounds, and agent guidance ([`optimizer/README.md`](optimizer/README.md)).
 - **`specs/` (Extensible Hardware Specs)**: Base architectures (`gfx942`, `gfx950`) + variant SKUs (`gfx942_mi308x`, `gfx950_mi350x`) using `"extends"` inheritance ([`specs/schema.md`](specs/schema.md)).
-- **`renderer.py` & `cli.py`**: Invoking from the shell grabs the JSON and either emits raw JSON (`--format json`) or renders readable terminal reports (`--format text`).
+- **`cli.py` / `attn_cli.py` & Renderers**: Shell invocations grab the JSON and either emit raw JSON (`--format json`) or render readable terminal reports (`--format text`).
 
 ### Documentation Layout
 All Markdown documentation is **co-located with the code it explains** (no separate `docs/` directory):
@@ -138,6 +140,18 @@ python3 cli.py analyze -M 1 -N 4096 -K 5120 --dtype fp8 --arch gfx950 -E 64 --to
 | **Kernel Config (`analyze`)** | `--block-m/n/k`, `--waves-m/n/k`, `--wgs-per-cu`, `--num-stages`, `--k-unroll`, `--ksplit`, `--pid-traversal`, `--window-m`, `--chunk-size`, `--lds-mode`, `--ping-pong`, `--no-direct-to-lds`, `--no-lds-swizzle`, `--mfma-m` |
 | **Output** | `--format text\|json`, `--top-k-configs`, `--compact-json` |
 
+### Attention Forward (`attn_cli.py`: GQA, Cross-Attention, Causal, MLA)
+```bash
+# Causal GQA prefill (XCD-per-head load balancing eliminates causal tail stragglers)
+python3 attn_cli.py optimize -B 4 --hq 64 --hkv 8 --sq 8192 --skv 8192 -D 128 --causal --dtype bf16 --arch gfx950
+
+# Cross-attention (Sq != Skv)
+python3 attn_cli.py optimize -B 2 --hq 32 --hkv 8 --sq 512 --skv 4096 -D 128 --dtype fp8 --arch gfx950
+
+# MLA decode simulation (GQA=128x, shared KV via --v-dtype none -> 0 bytes for V)
+python3 attn_cli.py optimize -B 1 --hq 128 --hkv 1 --sq 1 --skv 16384 -D 576 --dtype bf16 --v-dtype none --arch gfx950
+```
+
 ## Python API (for Agents & Automation)
 
 ```python
@@ -157,7 +171,7 @@ report_json = analyze(problem, best_cfg, arch="gfx942")
 
 ## Roadmap
 
-- **Attention Module (Planned)**: Add a dedicated Attention roofline module (MHA/GQA/MLA, prefill & decode) built on top of the same shared hardware specs and core analyzer primitives (registers, LDS, cache hierarchy, and 4-pipe balance) used by GEMM/MoE, paired with either a consolidated optimizer or workload-specific optimizers depending on invocation.
+- **Shared Consolidated Dispatcher / Backward Attention (Future)**: Explore consolidating `cli.py` / `attn_cli.py` under a single multi-workload dispatcher and adding optional fused backward-pass / sparse-attention extensions on top of `analysis/core/`.
 
 ## Running Tests
 

@@ -43,7 +43,9 @@ Hardware specifications live as JSON files in `specs/`. Variant SKUs can inherit
   - `unified_vgpr_agpr_pool`: Whether VGPRs and AGPRs share the per-SIMD pool (`true` on CDNA3/4).
   - `sgpr_per_simd`, `max_waves_per_simd`, `max_wgs_per_cu`, `allocation_granularity`.
 - `valu`:
-  - `ops_per_cycle_per_cu`: Peak 32-bit VALU ops per cycle per CU (`64` on CDNA3/CDNA4: 4 SIMDs × 16 lanes/cycle).
+  - `ops_per_cycle_per_cu`: Peak 32-bit scalar VALU ops per cycle per CU (`64` on CDNA3/CDNA4: 4 SIMDs × 16 lanes/cycle).
+  - `packed_ops_per_cycle_per_cu`: Peak packed 2× VALU elements per cycle per CU (`128` on CDNA3/CDNA4).
+  - `exp_ops_per_cycle_per_cu`: Peak transcendental `v_exp_f32` ops per cycle per CU (`16` on CDNA3 `gfx942`, doubled to `32` on CDNA4 `gfx950`).
   - `issue_cycles_per_wave`: Cycles to issue a wave64 VALU op on a SIMD (`4`).
   - `default_overhead_cycles_per_k_tile`: Base loop/pointer VALU overhead per wave per K-tile.
 - `compute`:

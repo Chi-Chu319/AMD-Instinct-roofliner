@@ -104,6 +104,7 @@ def load_spec(arch: str, specs_dir: Optional[str] = None) -> Dict[str, Any]:
 
 
 STORAGE_DTYPE_BYTES: Dict[str, float] = {
+    "none": 0.0,
     "fp64": 8.0,
     "fp32": 4.0,
     "tf32": 4.0,
@@ -179,6 +180,59 @@ def resolve_problem_dtypes(problem: Any, hw_spec: Dict[str, Any]) -> Dict[str, A
         "out_dtype": out_dtype,
         "a_bytes": a_bytes,
         "b_bytes": b_bytes,
+        "mfma_bytes": mfma_bytes,
+        "acc_bytes": acc_bytes,
+        "out_bytes": out_bytes,
+        "mfma_spec": mfma_spec,
+        "is_mixed_precision": is_mixed,
+    }
+
+
+def resolve_attention_dtypes(problem: Any, hw_spec: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve (q_dtype, k_dtype, v_dtype, mfma_dtype, out_dtype) for Attention.
+
+    Supports 'none' (0 bytes) for operands that need no separate reload (e.g. V in MLA).
+    """
+    q_dtype = problem.q_dtype or problem.dtype
+    k_dtype = problem.k_dtype or problem.dtype
+    v_dtype = problem.v_dtype or problem.dtype
+
+    q_bytes = get_storage_bytes(q_dtype, hw_spec)
+    k_bytes = get_storage_bytes(k_dtype, hw_spec)
+    v_bytes = get_storage_bytes(v_dtype, hw_spec)
+
+    if problem.mfma_dtype:
+        mfma_dtype = problem.mfma_dtype
+    else:
+        # Pick widest non-'none' input dtype as default MFMA compute dtype
+        active = [(d, b) for d, b in ((q_dtype, q_bytes), (k_dtype, k_bytes), (v_dtype, v_bytes)) if d != "none"]
+        if not active:
+            raise ValueError("At least one of q_dtype, k_dtype, v_dtype must be non-'none'")
+        mfma_dtype = max(active, key=lambda item: item[1])[0]
+
+    mfma_spec = get_dtype_spec(hw_spec, mfma_dtype)
+    mfma_bytes = float(mfma_spec["bytes"])
+    acc_bytes = float(mfma_spec["acc_bytes"])
+
+    if problem.out_dtype:
+        out_dtype = problem.out_dtype
+    elif mfma_bytes < 2.0:
+        out_dtype = "bf16"
+    else:
+        out_dtype = mfma_dtype
+    out_bytes = get_storage_bytes(out_dtype, hw_spec)
+
+    non_none = {d for d in (q_dtype, k_dtype, v_dtype) if d != "none"}
+    is_mixed = (len(non_none) > 1) or any(d != mfma_dtype for d in non_none) or ("none" in (q_dtype, k_dtype, v_dtype))
+    return {
+        "q_dtype": q_dtype,
+        "k_dtype": k_dtype,
+        "v_dtype": v_dtype,
+        "mfma_dtype": mfma_dtype,
+        "out_dtype": out_dtype,
+        "q_bytes": q_bytes,
+        "k_bytes": k_bytes,
+        "v_bytes": v_bytes,
         "mfma_bytes": mfma_bytes,
         "acc_bytes": acc_bytes,
         "out_bytes": out_bytes,
