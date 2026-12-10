@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AMD-Instinct-roofliner — Visual Architecture &amp; Co-Design Guide</title>
+<style>
+  :root {
+    --bg: #f8fafc; --surface: #ffffff; --tint: #f1f5f9; --border: #e2e8f0;
+    --text: #0f172a; --muted: #475569;
+    --red: #d91b24; --red-dark: #991b1b; --red-soft: #fef2f2; --red-border: #fecaca;
+    --blue: #0284c7; --green: #059669; --amber: #d97706; --violet: #7c3aed; --slate: #334155;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    background: radial-gradient(900px 420px at 90% -5%, rgba(217,27,36,0.06), transparent 60%), var(--bg);
+    color: var(--text); line-height: 1.5;
+  }
+  nav { position: sticky; top: 0; z-index: 50; backdrop-filter: blur(10px); background: rgba(255,255,255,0.92); border-bottom: 1px solid var(--border); padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 15px; color: var(--text); }
+  .brand-dot { width: 11px; height: 11px; border-radius: 3px; background: var(--red); }
+  .nav-links { display: flex; gap: 6px; flex-wrap: wrap; }
+  .nav-links a { color: var(--muted); text-decoration: none; font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 8px; }
+  .nav-links a:hover { color: var(--red); background: var(--red-soft); }
+  main { max-width: 1180px; margin: 0 auto; padding: 32px 24px 72px; }
+  section { margin-bottom: 56px; scroll-margin-top: 72px; }
+  .hero { text-align: center; padding: 18px 0 10px; }
+  .pill { display: inline-flex; padding: 5px 14px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--red-soft); color: var(--red); border: 1px solid var(--red-border); margin-bottom: 14px; }
+  h1 { font-size: clamp(28px, 4.4vw, 46px); font-weight: 850; letter-spacing: -0.025em; margin-bottom: 10px; color: var(--text); }
+  h1 span { color: var(--red); }
+  .subtitle { color: var(--muted); font-size: 16px; max-width: 720px; margin: 0 auto 24px; }
+  .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
+  .kpi { background: var(--surface); border: 1px solid var(--border); border-top: 3px solid var(--red); border-radius: 14px; padding: 15px 17px; text-align: left; box-shadow: 0 3px 12px rgba(15,23,42,0.04); }
+  .kpi-val { font-size: 22px; font-weight: 800; color: var(--text); }
+  .kpi-lbl { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .sec-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .sec-num { font-size: 12px; font-weight: 800; color: #fff; background: var(--red); padding: 3px 10px; border-radius: 999px; }
+  h2 { font-size: 23px; font-weight: 800; color: var(--text); }
+  .sec-desc { color: var(--muted); font-size: 14px; margin-bottom: 18px; max-width: 840px; }
+  code { background: var(--tint); color: var(--red-dark); padding: 1px 5px; border-radius: 5px; font-size: 0.92em; font-weight: 600; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px; box-shadow: 0 4px 18px rgba(15,23,42,0.05); }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .card-title { font-size: 15px; font-weight: 750; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; color: var(--text); }
+  .badge { font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--red-soft); color: var(--red); border: 1px solid var(--red-border); }
+  .badge.green { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+  .badge.amber { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+  .badge.slate { background: var(--tint); color: var(--slate); border-color: #cbd5e1; }
+  .tab-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .tab-btn { cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--muted); padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 600; transition: all .15s; }
+  .tab-btn:hover { border-color: var(--red); color: var(--red); }
+  .tab-btn.active { background: var(--red); border-color: var(--red); color: #fff; box-shadow: 0 3px 10px rgba(217,27,36,0.22); }
+  .bar-row { display: grid; grid-template-columns: 64px 1fr 92px; align-items: center; gap: 10px; margin-bottom: 9px; font-size: 13px; }
+  .bar-track { height: 24px; background: var(--tint); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 7px; transition: width .35s ease; display: flex; align-items: center; padding-left: 8px; font-size: 11px; font-weight: 800; color: #fff; white-space: nowrap; }
+  .reg-stack { height: 34px; background: var(--tint); border: 1px solid var(--border); border-radius: 10px; display: flex; overflow: hidden; position: relative; }
+  .reg-seg { height: 100%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800; color: #fff; transition: width .35s ease; overflow: hidden; white-space: nowrap; }
+  .reg-line-256 { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: repeating-linear-gradient(to bottom, #d91b24 0 4px, transparent 4px 8px); }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .xcd-chart { height: 192px; display: grid; grid-template-columns: repeat(8, 1fr); gap: 10px; align-items: end; padding: 18px 12px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; position: relative; }
+  .xcd-ref { position: absolute; left: 0; right: 0; bottom: calc(8px + 48%); border-top: 1.5px dashed #059669; }
+  .xcd-ref-lbl { position: absolute; right: 10px; bottom: calc(10px + 48%); font-size: 10px; font-weight: 700; color: #047857; background: var(--bg); padding: 0 5px; }
+  .xcd-col { display: flex; flex-direction: column; align-items: center; height: 100%; justify-content: flex-end; gap: 5px; }
+  .xcd-bar { width: 100%; max-width: 54px; border-radius: 7px 7px 3px 3px; transition: height .35s ease, background .35s ease; display: flex; align-items: flex-start; justify-content: center; padding-top: 4px; font-size: 11px; font-weight: 800; color: #fff; }
+  .xcd-lbl { font-size: 11px; color: var(--muted); font-weight: 700; }
+  .hw-grid { display: grid; grid-template-columns: 1.35fr 1fr 1fr 0.7fr; gap: 7px; font-size: 13px; align-items: center; }
+  .hw-cell { padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid #eef2f6; }
+  .hw-hdr { background: transparent; border: none; color: var(--muted); font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; }
+  .gain { color: var(--red); font-weight: 800; text-align: right; background: var(--red-soft); border-color: var(--red-border); }
+  .mini-stat { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+  .mini-stat b { font-size: 17px; display: block; color: var(--text); }
+  .mini-stat span { font-size: 11px; color: var(--muted); }
+  .note-box { padding: 12px 14px; border-radius: 10px; background: var(--red-soft); border: 1px solid var(--red-border); font-size: 12.5px; color: var(--slate); }
+  .gs-grid { display: grid; grid-template-columns: 54px repeat(4, 1fr); gap: 6px; align-items: stretch; }
+  .gs-ref-grid { display: grid; grid-template-columns: 62px repeat(3, 1fr); gap: 6px; align-items: stretch; }
+  .gs-hdr { font-size: 11px; font-weight: 800; color: var(--muted); display: flex; align-items: center; justify-content: center; text-align: center; padding: 4px; }
+  .gs-cell { border-radius: 9px; padding: 8px 6px; text-align: center; border: 1.5px solid var(--border); transition: all .15s; cursor: pointer; display: flex; flex-direction: column; justify-content: center; min-height: 58px; }
+  .gs-cell:hover { transform: translateY(-1px); border-color: var(--red); }
+  .gs-cell.pruned { background: repeating-linear-gradient(-45deg, #f1f5f9 0 6px, #e2e8f0 6px 12px); color: #64748b; cursor: default; border-style: dashed; }
+  .gs-cell.pruned:hover { transform: none; border-color: var(--border); }
+  .gs-cell.selected { box-shadow: 0 0 0 2.5px var(--text); }
+  .gs-cell.promoted { border-color: var(--red); }
+  .gs-cell.winner { background: var(--red) !important; color: #fff !important; border-color: var(--red-dark); box-shadow: 0 4px 12px rgba(217,27,36,0.28); }
+  .gs-val { font-size: 13px; font-weight: 800; line-height: 1.2; }
+  .gs-sub { font-size: 10px; opacity: 0.85; margin-top: 2px; }
+  pre { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 13px 15px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; overflow-x: auto; color: #e2e8f0; line-height: 1.5; }
+  .jk { color: #fca5a5; } .jv { color: #6ee7b7; } .jn { color: #fde68a; } .jc { color: #94a3b8; }
+  svg { max-width: 100%; height: auto; display: block; }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding-top: 22px; border-top: 1px solid var(--border); }
+</style>
+</head>
+<body>
+<nav>
+  <div class="brand"><span class="brand-dot"></span> AMD-Instinct-roofliner</div>
+  <div class="nav-links">
+    <a href="#arch">1. Architecture</a><a href="#hw-model">2. Hardware Model</a>
+    <a href="#xcd">3. XCD &amp; Causal</a><a href="#search">4. Grid Search</a><a href="#human-agent">5. Human + Agent</a>
+  </div>
+</nav>
+<main>
+  <div class="hero">
+    <div class="pill">CDNA3 (MI300X / MI308X) &bull; CDNA4 (MI355X / MI350X) &bull; Zero Dependencies</div>
+    <h1>ASM-Level Analytical <span>Roofliner</span> &amp; Optimizer</h1>
+    <p class="subtitle">Model hardware bottlenecks, eliminate infeasible tiles, and prune autotune spaces in <b>&lt; 0.5 s on CPU</b>—for GEMM, MoE, and Forward Attention—built for <b>GPU engineers</b> &amp; <b>AI agents</b>.</p>
+    <div class="kpi-row">
+      <div class="kpi"><div class="kpi-val">JSON-First</div><div class="kpi-lbl">Pure math engine decoupled from search &amp; CLI</div></div>
+      <div class="kpi"><div class="kpi-val">6 HW Pillars</div><div class="kpi-lbl">Roofline &bull; WG &bull; Regs &bull; LDS &bull; Cache &bull; 4-Pipe</div></div>
+      <div class="kpi"><div class="kpi-val" style="color:var(--red)">&lt; 0.5 s</div><div class="kpi-lbl">2-phase CPU grid search (~1.7k configs, zero GPU)</div></div>
+      <div class="kpi"><div class="kpi-val">3 Workloads</div><div class="kpi-lbl">Dense/Mixed GEMM &bull; MoE &bull; GQA/MLA Attention</div></div>
+    </div>
+  </div>
+  <section id="arch">
+    <div class="sec-head"><span class="sec-num">01</span><h2>System Architecture &amp; Silicon Calibration</h2></div>
+    <p class="sec-desc">Clean plural-package separation: <code>specs/</code> + workload/config feed pure analytical engines (<code>analyzers/gemm/</code> &amp; <code>analyzers/attention/</code> sharing <code>analyzers/core/</code>), returning JSON consumed by <code>optimizers/</code>, <code>renderers/</code>, and AI agents.</p>
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-title">JSON-First Decoupled Dataflow <span class="badge">Zero Search Logic inside analyzers/</span></div>
+      <svg viewBox="0 0 1080 240" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d91b24"/></marker>
+          <marker id="arr-s" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker>
+        </defs>
+        <rect x="12" y="18" width="212" height="86" rx="12" fill="#fef2f2" stroke="#d91b24" stroke-width="1.5"/>
+        <text x="118" y="44" text-anchor="middle" fill="#b91c1c" font-size="13" font-weight="800">specs/ (JSON + extends)</text>
+        <text x="118" y="66" text-anchor="middle" fill="#334155" font-size="11">MI300X &bull; MI308X</text>
+        <text x="118" y="84" text-anchor="middle" fill="#334155" font-size="11">MI355X &bull; MI350X</text>
+        <rect x="12" y="128" width="212" height="86" rx="12" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+        <text x="118" y="154" text-anchor="middle" fill="#0f172a" font-size="13" font-weight="800">Workload + Kernel Config</text>
+        <text x="118" y="176" text-anchor="middle" fill="#334155" font-size="11">M,N,K / E,top_k / B,Hq,Hkv,Sq,Skv,D</text>
+        <text x="118" y="194" text-anchor="middle" fill="#64748b" font-size="11">Tile, Waves, Stages, Swizzle, VALU</text>
+        <line x1="224" y1="61" x2="274" y2="98" stroke="#d91b24" stroke-width="2" marker-end="url(#arr)"/>
+        <line x1="224" y1="171" x2="274" y2="136" stroke="#475569" stroke-width="2" marker-end="url(#arr-s)"/>
+        <rect x="280" y="12" width="330" height="210" rx="14" fill="#ffffff" stroke="#d91b24" stroke-width="2"/>
+        <text x="445" y="38" text-anchor="middle" fill="#0f172a" font-size="14" font-weight="800">analyzers/ (Pure Deterministic Math)</text>
+        <rect x="298" y="52" width="142" height="58" rx="9" fill="#fef2f2" stroke="#fca5a5"/>
+        <text x="369" y="74" text-anchor="middle" fill="#b91c1c" font-size="12" font-weight="800">analyzers/gemm/</text>
+        <text x="369" y="94" text-anchor="middle" fill="#475569" font-size="10.5">Dense &bull; Mixed &bull; MoE</text>
+        <rect x="450" y="52" width="142" height="58" rx="9" fill="#fef2f2" stroke="#fca5a5"/>
+        <text x="521" y="74" text-anchor="middle" fill="#b91c1c" font-size="12" font-weight="800">analyzers/attention/</text>
+        <text x="521" y="94" text-anchor="middle" fill="#475569" font-size="10.5">GQA &bull; Causal &bull; MLA</text>
+        <rect x="298" y="122" width="294" height="84" rx="9" fill="#f8fafc" stroke="#cbd5e1"/>
+        <text x="445" y="144" text-anchor="middle" fill="#0f172a" font-size="12" font-weight="800">analyzers/core/ (Primitives + HW Docs)</text>
+        <text x="445" y="165" text-anchor="middle" fill="#334155" font-size="11">MFMA Selector &bull; LDS Banks &amp; VMEM Issue</text>
+        <text x="445" y="185" text-anchor="middle" fill="#334155" font-size="11">4-Bucket VMEM + Little's Law &bull; 4-Pipe Ranker</text>
+        <line x1="610" y1="117" x2="672" y2="117" stroke="#d91b24" stroke-width="2.5" marker-end="url(#arr)"/>
+        <rect x="618" y="89" width="48" height="20" rx="5" fill="#d91b24"/>
+        <text x="642" y="103" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="800">JSON</text>
+        <rect x="678" y="14" width="185" height="92" rx="12" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/>
+        <text x="770" y="40" text-anchor="middle" fill="#0f172a" font-size="13" font-weight="800">optimizers/</text>
+        <text x="770" y="62" text-anchor="middle" fill="#334155" font-size="11">2-Phase Grid Search</text>
+        <text x="770" y="80" text-anchor="middle" fill="#64748b" font-size="10.5">Top-K Pareto + Bounds</text>
+        <rect x="678" y="126" width="185" height="92" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="770" y="152" text-anchor="middle" fill="#0f172a" font-size="13" font-weight="800">CLIs + renderers/</text>
+        <text x="770" y="174" text-anchor="middle" fill="#334155" font-size="11">gemm_cli &bull; attn_cli</text>
+        <text x="770" y="192" text-anchor="middle" fill="#64748b" font-size="10.5">text (humans) &bull; json (agents)</text>
+        <line x1="863" y1="60" x2="906" y2="98" stroke="#d91b24" stroke-width="2" marker-end="url(#arr)"/>
+        <line x1="863" y1="172" x2="906" y2="136" stroke="#475569" stroke-width="2" marker-end="url(#arr-s)"/>
+        <rect x="912" y="36" width="154" height="160" rx="14" fill="#d91b24"/>
+        <text x="989" y="68" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="800">Human + AI Agent</text>
+        <text x="989" y="96" text-anchor="middle" fill="#fee2e2" font-size="11">1. Pick Tile &amp; Schedule</text>
+        <text x="989" y="118" text-anchor="middle" fill="#fee2e2" font-size="11">2. Prune Autotuner</text>
+        <text x="989" y="140" text-anchor="middle" fill="#fee2e2" font-size="11">3. Diagnose rocprof</text>
+        <text x="989" y="162" text-anchor="middle" fill="#fee2e2" font-size="11">4. Iterate Kernel ASM</text>
+      </svg>
+    </div>
+    <div class="card">
+      <div class="card-title">CDNA3 (MI300X) vs. CDNA4 (MI355X) Key Architectural Ratios <span class="badge">Whitepaper + HipKittens Calibrated</span></div>
+      <div class="hw-grid">
+        <div class="hw-cell hw-hdr">Hardware Unit</div><div class="hw-cell hw-hdr">MI300X (gfx942)</div><div class="hw-cell hw-hdr">MI355X (gfx950)</div><div class="hw-cell hw-hdr" style="text-align:right">Delta</div>
+        <div class="hw-cell"><b>Matrix Core (BF16 / FP8 / FP6-4)</b></div><div class="hw-cell">2048 / 4096 / &mdash; FLOPs/clk/CU</div><div class="hw-cell">4096 / 8192 / <b>16384</b> FLOPs/clk/CU</div><div class="hw-cell gain">2&times;&ndash;4&times;</div>
+        <div class="hw-cell"><b>VALU (Scalar / Packed) &amp; v_exp_f32</b></div><div class="hw-cell">64 / 128 ops &bull; <b>16</b> exp/clk/CU</div><div class="hw-cell">64 / 128 ops &bull; <b>32</b> exp/clk/CU</div><div class="hw-cell gain">1&times; / 2&times; exp</div>
+        <div class="hw-cell"><b>LDS Size &amp; Banks (Read / Write)</b></div><div class="hw-cell">64 KB &bull; 32R / 32W (128 B/clk)</div><div class="hw-cell"><b>160 KB</b> &bull; <b>64R</b> (256B) / 32W (128B)</div><div class="hw-cell gain">2.5&times; cap, 2&times; R</div>
+        <div class="hw-cell"><b>Direct-to-LDS VMEM Issue Width</b></div><div class="hw-cell">4 B/lane (256 B/inst)</div><div class="hw-cell"><b>16 B/lane</b> (1024 B/inst)</div><div class="hw-cell gain">4&times; fewer insts</div>
+        <div class="hw-cell"><b>HBM / L3 (MALL) / L2 Bandwidth</b></div><div class="hw-cell">5.3 / 7.5 / 22 TB/s (8 XCDs)</div><div class="hw-cell"><b>8.0 / 9.5 / 28 TB/s</b> (8 XCDs)</div><div class="hw-cell gain">1.5&times; HBM</div>
+      </div>
+    </div>
+  </section>
+  <section id="hw-model">
+    <div class="sec-head"><span class="sec-num">02</span><h2>How Hardware Performance Is Modeled</h2></div>
+    <p class="sec-desc">Instead of a single naive FLOP/HBM ratio, every config is evaluated across <b>memory duplicate-catching</b>, <b>unified 512-register occupancy</b>, <b>LDS bank asymmetry</b>, and a <b>sorted 4-pipe cycle model</b> (MFMA / VMEM / LDS / VALU).</p>
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-title">Memory Duplicate-Catching Funnel &amp; Little's Law Latency Hiding <span class="badge">4-Bucket Additive VMEM Time</span></div>
+      <svg viewBox="0 0 1080 215" xmlns="http://www.w3.org/2000/svg">
+        <defs><marker id="af" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/></marker></defs>
+        <rect x="10" y="18" width="180" height="128" rx="12" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+        <text x="100" y="42" text-anchor="middle" fill="#0f172a" font-size="13" font-weight="800">1. VGPR + AGPR</text>
+        <text x="100" y="64" text-anchor="middle" fill="#d91b24" font-size="12" font-weight="700">512 unified / SIMD</text>
+        <text x="100" y="86" text-anchor="middle" fill="#334155" font-size="11">Intra-wave reuse</text>
+        <text x="100" y="104" text-anchor="middle" fill="#334155" font-size="11">Bypass prefetch queue</text>
+        <text x="100" y="128" text-anchor="middle" fill="#64748b" font-size="10.5">0 cyc (tensor-only)</text>
+        <line x1="190" y1="82" x2="226" y2="82" stroke="#64748b" stroke-width="2" marker-end="url(#af)"/>
+        <rect x="232" y="18" width="180" height="128" rx="12" fill="#f8fafc" stroke="#7c3aed" stroke-width="1.5"/>
+        <text x="322" y="42" text-anchor="middle" fill="#5b21b6" font-size="13" font-weight="800">2. LDS (160 KB/CU)</text>
+        <text x="322" y="64" text-anchor="middle" fill="#0f172a" font-size="12" font-weight="700">64R (256B) / 32W (128B)</text>
+        <text x="322" y="86" text-anchor="middle" fill="#334155" font-size="11">Intra-CU wave sharing</text>
+        <text x="322" y="104" text-anchor="middle" fill="#334155" font-size="11">Selective bypass (a/b/kv)</text>
+        <text x="322" y="128" text-anchor="middle" fill="#7c3aed" font-size="10.5">~40 cyc &bull; XOR swizzle</text>
+        <line x1="412" y1="82" x2="448" y2="82" stroke="#64748b" stroke-width="2" marker-end="url(#af)"/>
+        <rect x="454" y="18" width="180" height="128" rx="12" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+        <text x="544" y="42" text-anchor="middle" fill="#047857" font-size="13" font-weight="800">3. L2 (4 MB / XCD)</text>
+        <text x="544" y="64" text-anchor="middle" fill="#0f172a" font-size="12" font-weight="700">28 TB/s &bull; ~90 ns</text>
+        <text x="544" y="86" text-anchor="middle" fill="#334155" font-size="11">Cross-CU reuse in XCD</text>
+        <text x="544" y="104" text-anchor="middle" fill="#334155" font-size="11">HipKittens (W,C) swizzle</text>
+        <text x="544" y="128" text-anchor="middle" fill="#047857" font-size="10.5">Catches duplicate reads</text>
+        <line x1="634" y1="82" x2="670" y2="82" stroke="#64748b" stroke-width="2" marker-end="url(#af)"/>
+        <rect x="676" y="18" width="180" height="128" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
+        <text x="766" y="42" text-anchor="middle" fill="#b45309" font-size="13" font-weight="800">4. L3 MALL (256 MB)</text>
+        <text x="766" y="64" text-anchor="middle" fill="#0f172a" font-size="12" font-weight="700">9.5 TB/s &bull; ~300 ns</text>
+        <text x="766" y="86" text-anchor="middle" fill="#334155" font-size="11">Cross-XCD LLC sharing</text>
+        <text x="766" y="104" text-anchor="middle" fill="#334155" font-size="11">Catches L2 misses</text>
+        <text x="766" y="128" text-anchor="middle" fill="#b45309" font-size="10.5">Chip-wide coherence</text>
+        <line x1="856" y1="82" x2="892" y2="82" stroke="#64748b" stroke-width="2" marker-end="url(#af)"/>
+        <rect x="898" y="18" width="172" height="128" rx="12" fill="#fef2f2" stroke="#d91b24" stroke-width="2"/>
+        <text x="984" y="42" text-anchor="middle" fill="#b91c1c" font-size="13" font-weight="800">5. HBM3E (288 GB)</text>
+        <text x="984" y="64" text-anchor="middle" fill="#0f172a" font-size="12" font-weight="700">8.0 TB/s &bull; ~500 ns</text>
+        <text x="984" y="86" text-anchor="middle" fill="#334155" font-size="11">Compulsory cold floor</text>
+        <text x="984" y="104" text-anchor="middle" fill="#334155" font-size="11">+ L3 capacity spills</text>
+        <text x="984" y="128" text-anchor="middle" fill="#d91b24" font-size="10.5">Unavoidable floor</text>
+        <rect x="10" y="162" width="600" height="42" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+        <text x="310" y="187" text-anchor="middle" fill="#0f172a" font-size="12.5" font-weight="700">T_VMEM = (B_comp / BW_HBM) + (B_spill / BW_miss) + (B_L3 / BW_L3) + (B_L2 / BW_L2)</text>
+        <rect x="626" y="162" width="444" height="42" rx="10" fill="#fef2f2" stroke="#fecaca"/>
+        <text x="848" y="187" text-anchor="middle" fill="#b91c1c" font-size="12.5" font-weight="700">Little's Law In-Flight Slots = (WGs/CU &times; Stages) &minus; 1</text>
+      </svg>
+    </div>
+    <div class="card">
+      <div class="card-title">Interactive Engine Inspector (Real MI355X / gfx950 Outputs) <span class="badge" id="p-rec">8_wave_ping_pong</span></div>
+      <div class="tab-bar" id="preset-tabs">
+        <button class="tab-btn active" data-preset="fp4_gemm">FP4 Compute GEMM (16K&sup3;)</button>
+        <button class="tab-btn" data-preset="moe_decode">MoE Decode (M=1, E=64)</button>
+        <button class="tab-btn" data-preset="fp6_attn_exp_on">MXFP6 Attn (hw v_exp_f32)</button>
+        <button class="tab-btn" data-preset="fp6_attn_fused">MXFP6 Attn (Fused Softmax)</button>
+      </div>
+      <div class="grid-2">
+        <div>
+          <div style="font-size:13px;font-weight:800;margin-bottom:10px;color:var(--text)">Sorted 4-Pipe Balance (% of #1 Dominant Pipe)</div>
+          <div id="pipe-bars"></div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px">
+            <div class="mini-stat"><b id="s-tflops" style="color:var(--red)">8217</b><span>Est. TFLOPS (<i id="s-pct">96.7%</i> roof)</span></div>
+            <div class="mini-stat"><b id="s-ebw" style="color:var(--blue)">19.4 TB/s</b><span>Eff. VMEM BW (<i id="s-l2">80%</i> L2)</span></div>
+            <div class="mini-stat"><b id="s-lds" style="color:var(--violet)">128 KB</b><span>LDS / WG (mode: <i id="s-lmode">both</i>)</span></div>
+          </div>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <span style="font-size:13px;font-weight:800;color:var(--text)">Unified 512-Register Pool per SIMD (Tensor-Only)</span>
+            <span style="font-size:12px;color:var(--muted)" id="reg-summary">224 / 512 regs (max 1 WG/CU)</span>
+          </div>
+          <div class="reg-stack" id="reg-stack"><div class="reg-line-256"></div></div>
+          <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted);margin-top:4px">
+            <span>0</span><span style="color:var(--red);font-weight:700">256 (8-wave / 2-per-SIMD cap)</span><span>512</span>
+          </div>
+          <div class="legend" id="reg-legend"></div>
+          <div class="note-box" style="margin-top:12px" id="p-insight"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section id="xcd">
+    <div class="sec-head"><span class="sec-num">03</span><h2>Chiplet / XCD Swizzling &amp; Causal Load Balance</h2></div>
+    <p class="sec-desc">On 8-XCD MI300X/MI355X GPUs, unremapped SPI dispatch (<code>xcd = (pid // 32) % 8</code>) can alias light vs. heavy causal triangles onto different XCDs—creating a <b>1.87&times; slowdown</b> while thrashing L2. Toggle schemes below (32K Causal GQA, BF16 on MI355X):</p>
+    <div class="card">
+      <div class="card-title">Per-XCD Causal KV-Tile Workload Distribution (8 XCDs) <span class="badge" id="xcd-badge">1.872x Imbalanced</span></div>
+      <div class="tab-bar" id="xcd-tabs">
+        <button class="tab-btn active" data-xcd="naive">Naive (SPI Default — No Remap)</button>
+        <button class="tab-btn" data-xcd="zig_zag">Zig-Zag (Symmetric q &harr; Q-1-q)</button>
+        <button class="tab-btn" data-xcd="xcd_head_balanced">XCD Head-Balanced + Reverse-Q</button>
+      </div>
+      <div class="grid-2" style="align-items:center">
+        <div>
+          <div class="xcd-chart" id="xcd-chart"><div class="xcd-ref"></div><div class="xcd-ref-lbl">1.00x Ideal</div></div>
+          <div style="font-size:12px;color:var(--muted);margin-top:8px" id="xcd-formula"></div>
+        </div>
+        <div style="display:grid;gap:12px">
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+            <div class="mini-stat"><b id="x-tflops" style="color:var(--red)">701.2</b><span>Est. TFLOPS</span></div>
+            <div class="mini-stat"><b id="x-imb">1.872x</b><span>XCD Imbalance</span></div>
+            <div class="mini-stat"><b id="x-l2" style="color:var(--blue)">43.3%</b><span>L2 Cache Hit</span></div>
+          </div>
+          <div class="note-box" id="xcd-note"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section id="search">
+    <div class="sec-head"><span class="sec-num">04</span><h2>How the Regime-Guided 2-Phase Grid Search Works</h2></div>
+    <p class="sec-desc"><code>optimizers/</code> contains <b>zero duplicated hardware math</b>—it queries <code>analyzers/</code> as a black-box oracle, pruning 50,000+ combinatorial configs down to a diverse Top-K Pareto frontier in <b>&lt; 0.5 s on CPU</b>.</p>
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-title">4-Step Regime-Guided Pruning Funnel <span class="badge">50,000+ Brute-Force &rarr; ~6&ndash;12 Autotune Configs</span></div>
+      <svg viewBox="0 0 1080 230" xmlns="http://www.w3.org/2000/svg">
+        <defs><marker id="as" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d91b24"/></marker></defs>
+        <polygon points="14,16 238,24 238,206 14,214" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="126" y="48" text-anchor="middle" fill="#0f172a" font-size="13" font-weight="800">Step 1: Regime Classify</text>
+        <text x="126" y="74" text-anchor="middle" fill="#475569" font-size="11.5">AI vs. HBM / L3 / L2 Ridge</text>
+        <rect x="34" y="90" width="184" height="30" rx="7" fill="#fef2f2" stroke="#fca5a5"/>
+        <text x="126" y="109" text-anchor="middle" fill="#b91c1c" font-size="11" font-weight="700">Memory-Bound &rarr; Split-K/KV</text>
+        <rect x="34" y="128" width="184" height="30" rx="7" fill="#ecfdf5" stroke="#a7f3d0"/>
+        <text x="126" y="147" text-anchor="middle" fill="#047857" font-size="11" font-weight="700">Compute-Bound &rarr; Large Tile</text>
+        <text x="126" y="186" text-anchor="middle" fill="#64748b" font-size="10.5">Focuses search on right regime</text>
+        <line x1="238" y1="115" x2="274" y2="115" stroke="#d91b24" stroke-width="2" marker-end="url(#as)"/>
+        <polygon points="280,26 516,42 516,188 280,204" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+        <text x="398" y="58" text-anchor="middle" fill="#0f172a" font-size="13" font-weight="800">Step 2: Phase A (Coarse)</text>
+        <text x="398" y="82" text-anchor="middle" fill="#d91b24" font-size="12" font-weight="800">~400&ndash;900 Hardware-Valid Shapes</text>
+        <text x="398" y="105" text-anchor="middle" fill="#334155" font-size="11">Tile &bull; (Wm,Wn,Wk) &bull; WGs/CU &bull; Split-K</text>
+        <text x="398" y="128" text-anchor="middle" fill="#b45309" font-size="11" font-weight="700">Instant Prune: MFMA div, AGPR&le;256,</text>
+        <text x="398" y="146" text-anchor="middle" fill="#b45309" font-size="11" font-weight="700">LDS&le;160KB, Unified Pool&le;512</text>
+        <text x="398" y="174" text-anchor="middle" fill="#64748b" font-size="10.5">Keep Top 20 distinct core shapes</text>
+        <line x1="516" y1="115" x2="552" y2="115" stroke="#d91b24" stroke-width="2" marker-end="url(#as)"/>
+        <polygon points="558,44 794,58 794,172 558,186" fill="#fef2f2" stroke="#d91b24" stroke-width="1.5"/>
+        <text x="676" y="74" text-anchor="middle" fill="#b91c1c" font-size="13" font-weight="800">Step 3: Phase B (Refine)</text>
+        <text x="676" y="98" text-anchor="middle" fill="#0f172a" font-size="12" font-weight="700">Pipeline &amp; Cache Sweep</text>
+        <text x="676" y="120" text-anchor="middle" fill="#334155" font-size="11">Stages (1&ndash;6) &bull; Unroll &bull; LDS Mode</text>
+        <text x="676" y="138" text-anchor="middle" fill="#334155" font-size="11">Ping-Pong &bull; HipKittens (W,C) / Causal</text>
+        <text x="676" y="160" text-anchor="middle" fill="#64748b" font-size="10.5">~1,000&ndash;1,800 total evals (&lt;0.5s)</text>
+        <line x1="794" y1="115" x2="830" y2="115" stroke="#d91b24" stroke-width="2" marker-end="url(#as)"/>
+        <rect x="836" y="54" width="232" height="122" rx="12" fill="#d91b24"/>
+        <text x="952" y="82" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="800">Step 4: Pareto Output</text>
+        <text x="952" y="106" text-anchor="middle" fill="#fee2e2" font-size="11.5">&bull; Diverse Top-K Configs</text>
+        <text x="952" y="126" text-anchor="middle" fill="#fee2e2" font-size="11.5">&bull; Narrowed Autotune Bounds</text>
+        <text x="952" y="146" text-anchor="middle" fill="#fee2e2" font-size="11.5">&bull; Agent Bottleneck Guidance</text>
+      </svg>
+    </div>
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-title">Interactive Grid Search Example (MI355X FP4 16K&sup3;, waves=2&times;4, BK=256) <span class="badge">Click any feasible tile to inspect Phase B</span></div>
+      <div class="grid-2" style="align-items:start">
+        <div>
+          <div style="font-size:12.5px;font-weight:800;margin-bottom:8px;color:var(--text)">Phase A: Coarse Tile Grid (<code>BM &times; BN</code>, row_major baseline)</div>
+          <div class="gs-grid" id="phase-a-grid"></div>
+          <div class="legend" style="margin-top:10px">
+            <span><i class="sw" style="background:#e2e8f0;border:1px dashed #94a3b8"></i>Pruned (HW Wall)</span>
+            <span><i class="sw" style="background:#fee2e2;border:1px solid #fca5a5"></i>Feasible (Low&rarr;High TFLOPS)</span>
+            <span><i class="sw" style="background:#d91b24"></i>Top-4 Promoted to Phase B</span>
+          </div>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
+            <span style="font-size:12.5px;font-weight:800;color:var(--text)">Phase B: Local Refinement for <code id="ref-tile-lbl">256&times;256</code></span>
+            <span style="font-size:11.5px;color:var(--muted)" id="ref-meta">224 regs &bull; 128 KB LDS</span>
+          </div>
+          <div class="gs-ref-grid" id="phase-b-grid"></div>
+          <div class="note-box" style="margin-top:10px" id="ref-note"></div>
+        </div>
+      </div>
+    </div>
+    <div class="grid-3">
+      <div class="card"><div class="card-title">Un-Capped Occupancy <span class="badge slate">Decode</span></div><div style="font-size:13px;color:var(--muted)">Explores up to full hardware CU slot limits (<code>wgs_per_cu</code> up to 8&ndash;16) and in-WG <code>waves_k</code> for tiny decode tiles where HBM latency hiding wins.</div></div>
+      <div class="card"><div class="card-title">Zero GPU Compile Waste <span class="badge">Pre-Filter</span></div><div style="font-size:13px;color:var(--muted)">Eliminates VGPR spills, LDS overflows, and unaligned MFMA tiles <i>before</i> invoking Triton, CK, HipKittens, or LLVM AMDGPU compilation.</div></div>
+      <div class="card"><div class="card-title">Pareto Diversity <span class="badge green">Top-K</span></div><div style="font-size:13px;color:var(--muted)">Top-K deduplicates by core tile/wave shape so autotuners benchmark genuinely distinct candidates (e.g., 256&times;64 8-wave vs. 128&times;128 4-wave).</div></div>
+    </div>
+  </section>
+  <section id="human-agent">
+    <div class="sec-head"><span class="sec-num">05</span><h2>Future Kernel Development: Human + AI Agent Co-Design Loop</h2></div>
+    <p class="sec-desc">Why build a zero-dependency JSON roofliner? <b>Coding agents shouldn't guess GPU physics from raw compile logs</b>, and <b>humans shouldn't waste hours on boilerplate sweeps</b>. The roofliner becomes their shared hardware compass.</p>
+    <div class="grid-2" style="align-items:stretch">
+      <div class="card">
+        <div class="card-title">Closed-Loop Kernel Engineering <span class="badge">Human + Agent + Roofliner</span></div>
+        <svg viewBox="0 0 520 330" xmlns="http://www.w3.org/2000/svg">
+          <defs><marker id="ac" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d91b24"/></marker></defs>
+          <circle cx="260" cy="165" r="54" fill="#d91b24"/>
+          <text x="260" y="160" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="800">AMD-Instinct</text>
+          <text x="260" y="177" text-anchor="middle" fill="#fee2e2" font-size="12" font-weight="800">roofliner</text>
+          <rect x="145" y="8" width="230" height="62" rx="12" fill="#ffffff" stroke="#d91b24" stroke-width="1.5"/>
+          <text x="260" y="32" text-anchor="middle" fill="#b91c1c" font-size="12.5" font-weight="800">1. Design (Zero GPU Time)</text>
+          <text x="260" y="51" text-anchor="middle" fill="#334155" font-size="11">Query JSON &rarr; Regime, Top-K Tiles, Pipes</text>
+          <rect x="342" y="128" width="170" height="74" rx="12" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+          <text x="427" y="152" text-anchor="middle" fill="#0f172a" font-size="12.5" font-weight="800">2. Agent Generates</text>
+          <text x="427" y="171" text-anchor="middle" fill="#475569" font-size="10.5">HipKittens / Triton / ASM</text>
+          <text x="427" y="187" text-anchor="middle" fill="#475569" font-size="10.5">from pruned JSON bounds</text>
+          <rect x="135" y="258" width="250" height="62" rx="12" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+          <text x="260" y="282" text-anchor="middle" fill="#047857" font-size="12.5" font-weight="800">3. Benchmark &amp; Diff vs. Roofline</text>
+          <text x="260" y="301" text-anchor="middle" fill="#334155" font-size="11">Real GPU vs. Model &rarr; Isolate true gap</text>
+          <rect x="8" y="128" width="170" height="74" rx="12" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.5"/>
+          <text x="93" y="152" text-anchor="middle" fill="#b91c1c" font-size="12.5" font-weight="800">4. Human Pivots</text>
+          <text x="93" y="171" text-anchor="middle" fill="#475569" font-size="10.5">Algorithmic insight:</text>
+          <text x="93" y="187" text-anchor="middle" fill="#475569" font-size="10.5">Fused exp, MLA, waves_k</text>
+          <path d="M 375 44 Q 438 62 435 122" fill="none" stroke="#d91b24" stroke-width="2" marker-end="url(#ac)"/>
+          <path d="M 435 202 Q 432 270 391 286" fill="none" stroke="#d91b24" stroke-width="2" marker-end="url(#ac)"/>
+          <path d="M 135 286 Q 86 270 88 208" fill="none" stroke="#d91b24" stroke-width="2" marker-end="url(#ac)"/>
+          <path d="M 88 122 Q 92 62 139 44" fill="none" stroke="#d91b24" stroke-width="2" marker-end="url(#ac)"/>
+        </svg>
+      </div>
+      <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px">
+        <div>
+          <div class="card-title">What an AI Agent Consumes <span class="badge green">--format json --compact-json</span></div>
+          <pre><span class="jc"># Agent invokes CLI in &lt;0.5s before writing any kernel</span>
+$ python3 attn_cli.py optimize --arch gfx950 -B 1 --hq 32 --hkv 8 \
+    --sq 32768 --skv 32768 -D 128 --causal --dtype bf16 --format json
+{
+  <span class="jk">"step1_regime"</span>: { <span class="jk">"problem_regime"</span>: <span class="jv">"compute_bound"</span>, <span class="jk">"ideal_tflops"</span>: <span class="jn">2125.0</span> },
+  <span class="jk">"top_configs"</span>: [{
+    <span class="jk">"config"</span>: { <span class="jk">"block_m"</span>: <span class="jn">256</span>, <span class="jk">"block_n"</span>: <span class="jn">64</span>, <span class="jk">"waves_m"</span>: <span class="jn">8</span>,
+                <span class="jk">"num_stages"</span>: <span class="jn">2</span>, <span class="jk">"ping_pong"</span>: <span class="jn">true</span>,
+                <span class="jk">"causal_schedule"</span>: <span class="jv">"xcd_head_balanced"</span> },
+    <span class="jk">"summary"</span>: { <span class="jk">"estimated_tflops"</span>: <span class="jn">2103.2</span>, <span class="jk">"bottleneck"</span>: <span class="jv">"pipeline_mfma"</span> }
+  }],
+  <span class="jk">"search_space_guidance"</span>: {
+    <span class="jk">"block_m"</span>: [<span class="jn">256</span>], <span class="jk">"block_n"</span>: [<span class="jn">32</span>, <span class="jn">64</span>], <span class="jk">"wave_splits"</span>: [<span class="jv">"8x1x1"</span>, <span class="jv">"4x1x2"</span>]
+  }
+}</pre>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <div class="mini-stat"><b style="color:var(--red)">Human Superpower</b><span>Invents algorithmic pivots (fused softmax, MLA V-reuse, MoE wave Split-K)</span></div>
+          <div class="mini-stat"><b style="color:var(--slate)">Agent Superpower</b><span>Turns pruned JSON bounds into register-safe kernels &amp; benchmarks fast</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<footer>AMD-Instinct-roofliner &bull; Self-contained visual guide backed by real MI355X (gfx950) &amp; MI300X (gfx942) outputs</footer>
+<script>
+const PRESETS = {
+  fp4_gemm: {
+    tflops: "8217", pct: "96.7%", ebw: "19.4 TB/s", l2: "80.0%", lds: "128 KB", lmode: "both",
+    rec: "8_wave_ping_pong", maxWgs: 1, totalRegs: 224,
+    pipes: [
+      { name: "VMEM", cycles: 2073, pct: 100.0, color: "#0284c7" },
+      { name: "MFMA", cycles: 2048, pct: 98.8,  color: "#059669" },
+      { name: "LDS",  cycles: 1280, pct: 61.7,  color: "#7c3aed" },
+      { name: "VALU", cycles: 112,  pct: 5.4,   color: "#d97706" }
+    ],
+    regs: [
+      { lbl: "C Acc (A)", v: 128, c: "#d91b24" },
+      { lbl: "A op (V)",  v: 64,  c: "#0284c7" },
+      { lbl: "B op (V)",  v: 32,  c: "#7c3aed" }
+    ],
+    insight: "<b>Balanced Compute+VMEM Roofline:</b> VMEM (2073c) and MFMA (2048c) match nearly 1:1 with HipKittens (W=8, C=32) swizzling (80% L2 hit). Fits under 256 regs/wave (224/512) for 8-wave ping-pong."
+  },
+  moe_decode: {
+    tflops: "9.29", pct: "72.6%", ebw: "6.55 TB/s", l2: "3.0%", lds: "5.0 KB", lmode: "a_only",
+    rec: "4_wave_interleave", maxWgs: 8, totalRegs: 44,
+    pipes: [
+      { name: "VMEM", cycles: 1584, pct: 100.0, color: "#0284c7" },
+      { name: "LDS",  cycles: 71,   pct: 4.5,   color: "#7c3aed" },
+      { name: "MFMA", cycles: 64,   pct: 4.0,   color: "#059669" },
+      { name: "VALU", cycles: 64,   pct: 4.0,   color: "#d97706" }
+    ],
+    regs: [
+      { lbl: "C Acc (A)",      v: 4,  c: "#d91b24" },
+      { lbl: "A op (V)",       v: 8,  c: "#0284c7" },
+      { lbl: "B VGPR PF (4x)", v: 32, c: "#059669" }
+    ],
+    insight: "<b>Memory-Bound Decode (M=1):</b> B weights stream straight from HBM (97%) into a 4-stage VGPR prefetch queue bypassing LDS (<code>lds=a_only</code> holds 5 KB static A). 44/512 regs unlocks high CU occupancy + in-WG <code>waves_k=2</code>."
+  },
+  fp6_attn_exp_on: {
+    tflops: "3305", pct: "38.9%", ebw: "23.1 TB/s", l2: "90.9%", lds: "48 KB", lmode: "kv",
+    rec: "4_wave_interleave", maxWgs: 1, totalRegs: 240,
+    pipes: [
+      { name: "VALU", cycles: 2624, pct: 100.0, color: "#d91b24" },
+      { name: "MFMA", cycles: 1024, pct: 39.0,  color: "#059669" },
+      { name: "LDS",  cycles: 960,  pct: 36.6,  color: "#7c3aed" },
+      { name: "VMEM", cycles: 653,  pct: 24.9,  color: "#0284c7" }
+    ],
+    regs: [
+      { lbl: "O Acc (A)", v: 64, c: "#d91b24" }, { lbl: "S (V)", v: 64, c: "#d97706" },
+      { lbl: "Q (V)", v: 12, c: "#0284c7" }, { lbl: "K (V)", v: 48, c: "#059669" },
+      { lbl: "V (V)", v: 48, c: "#7c3aed" }, { lbl: "L (V)", v: 4,  c: "#475569" }
+    ],
+    insight: "<b>CDNA4 Softmax VALU Wall:</b> Even with CDNA4's doubled 32 ops/clk/CU <code>v_exp_f32</code>, online softmax VALU (2624c) is <b>2.56&times; slower than MXFP6 MFMA (1024c)</b>, capping throughput at 3.3 PFLOPS—motivating fused softmax!"
+  },
+  fp6_attn_fused: {
+    tflops: "8375", pct: "98.5%", ebw: "23.1 TB/s", l2: "90.9%", lds: "48 KB", lmode: "kv",
+    rec: "8_wave_ping_pong", maxWgs: 1, totalRegs: 240,
+    pipes: [
+      { name: "MFMA", cycles: 1024, pct: 100.0, color: "#059669" },
+      { name: "LDS",  cycles: 960,  pct: 93.8,  color: "#7c3aed" },
+      { name: "VALU", cycles: 832,  pct: 81.2,  color: "#d97706" },
+      { name: "VMEM", cycles: 653,  pct: 63.7,  color: "#0284c7" }
+    ],
+    regs: [
+      { lbl: "O Acc (A)", v: 64, c: "#d91b24" }, { lbl: "S (V)", v: 64, c: "#d97706" },
+      { lbl: "Q (V)", v: 12, c: "#0284c7" }, { lbl: "K (V)", v: 48, c: "#059669" },
+      { lbl: "V (V)", v: 48, c: "#7c3aed" }, { lbl: "L (V)", v: 4,  c: "#475569" }
+    ],
+    insight: "<b>Fused Softmax Unlocks MFMA Roofline:</b> Replacing <code>v_exp_f32</code> with packed VALU (1.5 ops/score) cuts VALU 2624c &rarr; 832c. All 4 pipes now run hot (MFMA 100%, LDS 94%, VALU 81%, VMEM 64%) inside 240/512 unified regs!"
+  }
+};
+const XCD_MODES = {
+  naive: {
+    ratios: [0.128, 0.377, 0.626, 0.875, 1.125, 1.374, 1.623, 1.872],
+    tflops: "701.2", imb: "1.872x", l2: "43.3%", badge: "1.872x Imbalanced", badgeCls: "badge",
+    formula: "SPI Default: <code>xcd = (pid // 32) % 8</code> &mdash; Q=256 aliases light Q-blocks onto XCD 0 and heavy onto XCD 7!",
+    note: "<b>Why it collapses:</b> XCD 7 executes <b>14.6&times; more KV work</b> than XCD 0, leaving early XCDs idle while splitting every KV head across all 8 XCDs (L2 hit drops to 43.3%)."
+  },
+  zig_zag: {
+    ratios: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+    tflops: "1600.1", imb: "1.000x", l2: "62.6%", badge: "1.000x Balanced", badgeCls: "badge amber",
+    formula: "Symmetric Folding: pair <code>q</code> with <code>Q&minus;1&minus;q</code> and stripe pairs across 8 XCDs.",
+    note: "<b>2.3&times; faster than Naive:</b> Every XCD gets identical total causal KV work (<code>1.000x</code>), eliminating stragglers—but striping a head across XCDs still leaves L2 hit at 62.6%."
+  },
+  xcd_head_balanced: {
+    ratios: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+    tflops: "2032.9", imb: "1.000x", l2: "91.5%", badge: "1.000x + 91.5% L2", badgeCls: "badge green",
+    formula: "Optimal Remap: <code>xcd = kv_head % 8 + reverse_Q</code> (auto-folds symmetrically if B&times;Hkv &lt; 8).",
+    note: "<b>2.9&times; faster than Naive (95.7% Roofline):</b> Pins whole KV heads per XCD for <b>91.5% L2 KV reuse</b> while running heavy Q-blocks first (<code>reverse_Q</code>) for zero causal imbalance."
+  }
+};
+
+function renderPreset(key) {
+  const p = PRESETS[key];
+  document.getElementById("p-rec").textContent = p.rec;
+  document.getElementById("s-tflops").textContent = p.tflops;
+  document.getElementById("s-pct").textContent = p.pct;
+  document.getElementById("s-ebw").textContent = p.ebw;
+  document.getElementById("s-l2").textContent = p.l2;
+  document.getElementById("s-lds").textContent = p.lds;
+  document.getElementById("s-lmode").textContent = p.lmode;
+  document.getElementById("p-insight").innerHTML = p.insight;
+  document.getElementById("reg-summary").textContent = `${p.totalRegs} / 512 regs (max ${p.maxWgs} WG/CU)`;
+  document.getElementById("pipe-bars").innerHTML = p.pipes.map((x, i) => `
+    <div class="bar-row">
+      <strong style="color:${x.color}">#${i+1} ${x.name}</strong>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.max(x.pct, 7)}%;background:${x.color}">${x.pct.toFixed(1)}%</div></div>
+      <span style="text-align:right;color:var(--muted);font-weight:600">${x.cycles} cyc</span>
+    </div>`).join("");
+  const stack = document.getElementById("reg-stack");
+  stack.innerHTML = p.regs.map(r => `<div class="reg-seg" style="width:${(r.v/512)*100}%;background:${r.c}">${r.v >= 24 ? r.v : ""}</div>`).join("") + '<div class="reg-line-256"></div>';
+  document.getElementById("reg-legend").innerHTML = p.regs.map(r => `<span><i class="sw" style="background:${r.c}"></i>${r.lbl}: <b>${r.v}</b></span>`).join("");
+}
+
+function renderXcd(key) {
+  const x = XCD_MODES[key];
+  document.getElementById("x-tflops").textContent = x.tflops;
+  document.getElementById("x-tflops").style.color = key === "naive" ? "var(--red)" : (key === "zig_zag" ? "var(--amber)" : "var(--green)");
+  document.getElementById("x-imb").textContent = x.imb;
+  document.getElementById("x-l2").textContent = x.l2;
+  const b = document.getElementById("xcd-badge");
+  b.textContent = x.badge; b.className = x.badgeCls;
+  document.getElementById("xcd-formula").innerHTML = x.formula;
+  document.getElementById("xcd-note").innerHTML = x.note;
+  const chart = document.getElementById("xcd-chart");
+  chart.innerHTML = '<div class="xcd-ref"></div><div class="xcd-ref-lbl">1.00x Ideal</div>' + x.ratios.map((r, i) => {
+    const h = Math.max(14, Math.round((r / 2.0) * 145));
+    const col = r > 1.25 ? "#d91b24" : (r < 0.75 ? "#94a3b8" : "#059669");
+    return `<div class="xcd-col"><div class="xcd-bar" style="height:${h}px;background:${col}">${r.toFixed(2)}</div><span class="xcd-lbl">XCD${i}</span></div>`;
+  }).join("");
+}
+
+document.querySelectorAll("#preset-tabs .tab-btn").forEach(btn => btn.onclick = () => {
+  document.querySelectorAll("#preset-tabs .tab-btn").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active"); renderPreset(btn.dataset.preset);
+});
+document.querySelectorAll("#xcd-tabs .tab-btn").forEach(btn => btn.onclick = () => {
+  document.querySelectorAll("#xcd-tabs .tab-btn").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active"); renderXcd(btn.dataset.xcd);
+});
+renderPreset("fp4_gemm");
+renderXcd("naive");
+
+const GRID_DIMS = [64, 128, 256, 512];
+const GRID_A = [
+  [{bm:64,bn:64,ok:true,t:1235,regs:32,lds:32,ref:[[{ok:true,t:892,l2:41},{ok:true,t:1511,l2:81},{ok:true,t:1537,l2:81}],[{ok:true,t:1235,l2:41},{ok:true,t:2070,l2:81},{ok:true,t:2121,l2:81}],[{ok:true,t:1226,l2:41},{ok:true,t:2054,l2:81},{ok:true,t:2104,l2:81}]]},
+   {bm:64,bn:128,ok:true,t:1447,regs:48,lds:48,ref:[[{ok:true,t:1129,l2:27},{ok:true,t:2237,l2:83},{ok:true,t:2278,l2:83}],[{ok:true,t:1447,l2:27},{ok:true,t:2841,l2:83},{ok:true,t:2907,l2:83}],[{ok:true,t:1436,l2:27},{ok:true,t:2819,l2:83},{ok:true,t:2885,l2:83}]]},
+   {bm:64,bn:256,ok:true,t:1583,regs:80,lds:80,ref:[[{ok:true,t:1413,l2:16},{ok:true,t:3137,l2:84},{ok:true,t:3200,l2:84}],[{ok:true,t:1583,l2:16},{ok:true,t:3491,l2:84},{ok:true,t:3569,l2:84}],[{ok:true,t:1571,l2:16},{ok:true,t:3464,l2:84},{ok:true,t:3542,l2:84}]]},
+   {bm:64,bn:512,ok:true,t:1660,regs:144,lds:144,ref:[[{ok:true,t:1561,l2:9},{ok:true,t:3721,l2:86},{ok:true,t:3798,l2:86}],[{ok:true,t:1660,l2:9},{ok:true,t:3941,l2:86},{ok:true,t:4028,l2:86}],[{ok:false,why:"LDS>160K"},{ok:false,why:"LDS>160K"},{ok:false,why:"LDS>160K"}]]}],
+  [{bm:128,bn:64,ok:true,t:1907,regs:56,lds:48,ref:[[{ok:true,t:1493,l2:55},{ok:true,t:2102,l2:79},{ok:true,t:2143,l2:79}],[{ok:true,t:1907,l2:55},{ok:true,t:2671,l2:79},{ok:true,t:2738,l2:79}],[{ok:true,t:1892,l2:55},{ok:true,t:2650,l2:79},{ok:true,t:2717,l2:79}]]},
+   {bm:128,bn:128,ok:true,t:2463,regs:80,lds:64,ref:[[{ok:true,t:2142,l2:41},{ok:true,t:3592,l2:81},{ok:true,t:3667,l2:81}],[{ok:true,t:2463,l2:41},{ok:true,t:4108,l2:81},{ok:true,t:4207,l2:81}],[{ok:true,t:2444,l2:41},{ok:true,t:4076,l2:81},{ok:true,t:4175,l2:81}]]},
+   {bm:128,bn:256,ok:true,t:2876,regs:128,lds:96,ref:[[{ok:true,t:2619,l2:27},{ok:true,t:5119,l2:82},{ok:true,t:5241,l2:82}],[{ok:true,t:2876,l2:27},{ok:true,t:5593,l2:82},{ok:true,t:5740,l2:82}],[{ok:true,t:2854,l2:27},{ok:true,t:5550,l2:82},{ok:true,t:5696,l2:82}]]},
+   {bm:128,bn:512,ok:true,t:3128,regs:224,lds:160,promo:true,ref:[[{ok:true,t:2965,l2:16},{ok:true,t:6451,l2:84},{ok:true,t:6646,l2:84}],[{ok:true,t:3128,l2:16},{ok:true,t:6785,l2:84},{ok:true,t:7004,l2:84}],[{ok:false,why:"LDS>160K"},{ok:false,why:"LDS>160K"},{ok:false,why:"LDS>160K"}]]}],
+  [{bm:256,bn:64,ok:true,t:2619,regs:104,lds:80,ref:[[{ok:true,t:2348,l2:66},{ok:true,t:2805,l2:77},{ok:true,t:2869,l2:77}],[{ok:true,t:2619,l2:66},{ok:true,t:3123,l2:77},{ok:true,t:3204,l2:77}],[{ok:true,t:2599,l2:66},{ok:true,t:3099,l2:77},{ok:true,t:3179,l2:77}]]},
+   {bm:256,bn:128,ok:true,t:3796,regs:144,lds:96,promo:true,ref:[[{ok:true,t:3462,l2:54},{ok:true,t:4835,l2:78},{ok:true,t:4944,l2:78}],[{ok:true,t:3796,l2:54},{ok:true,t:5287,l2:78},{ok:true,t:5419,l2:78}],[{ok:true,t:3766,l2:54},{ok:true,t:5246,l2:78},{ok:true,t:5377,l2:78}]]},
+   {bm:256,bn:256,ok:true,t:4833,regs:224,lds:128,promo:true,ref:[[{ok:true,t:4515,l2:41},{ok:true,t:7423,l2:80},{ok:true,t:7683,l2:80}],[{ok:true,t:4833,l2:41},{ok:true,t:7918,l2:80},{ok:true,t:8217,l2:80}],[{ok:false,why:"LDS>160K"},{ok:false,why:"LDS>160K"},{ok:false,why:"LDS>160K"}]]},
+   {bm:256,bn:512,ok:false,why:"LDS>160K"}],
+  [{bm:512,bn:64,ok:true,t:3220,regs:200,lds:144,promo:true,ref:[[{ok:true,t:3038,l2:73},{ok:true,t:3220,l2:76},{ok:true,t:3299,l2:76}],[{ok:true,t:3220,l2:73},{ok:true,t:3413,l2:76},{ok:true,t:3502,l2:76}],[{ok:false,why:"LDS>160K"},{ok:false,why:"LDS>160K"},{ok:false,why:"LDS>160K"}]]},
+   {bm:512,bn:128,ok:false,why:"Reg>512"},
+   {bm:512,bn:256,ok:false,why:"LDS>160K"},
+   {bm:512,bn:512,ok:false,why:"AGPR>256"}]
+];
+let selR = 2, selC = 2;
+function renderGridSearch() {
+  const g = document.getElementById("phase-a-grid");
+  let html = '<div class="gs-hdr">BM \\ BN</div>' + GRID_DIMS.map(d => `<div class="gs-hdr">${d}</div>`).join("");
+  GRID_A.forEach((row, r) => {
+    html += `<div class="gs-hdr">${GRID_DIMS[r]}</div>`;
+    row.forEach((cell, c) => {
+      if (!cell.ok) {
+        html += `<div class="gs-cell pruned"><div class="gs-val">&times;</div><div class="gs-sub">${cell.why}</div></div>`;
+      } else {
+        const ratio = Math.min(1, cell.t / 4900);
+        const bg = cell.promo ? `rgba(217,27,36,${(0.18 + ratio*0.72).toFixed(2)})` : `rgba(217,27,36,${(0.05 + ratio*0.24).toFixed(2)})`;
+        const fg = (cell.promo && ratio > 0.65) ? "#fff" : "#0f172a";
+        const cls = `gs-cell${cell.promo ? " promoted" : ""}${r===selR && c===selC ? " selected" : ""}`;
+        html += `<div class="${cls}" style="background:${bg};color:${fg}" onclick="selectTile(${r},${c})"><div class="gs-val">${cell.t}</div><div class="gs-sub">${cell.promo ? "&#9733; Top-4" : "TFLOPS"}</div></div>`;
+      }
+    });
+  });
+  g.innerHTML = html;
+
+  const cur = GRID_A[selR][selC];
+  document.getElementById("ref-tile-lbl").textContent = `${cur.bm}\u00d7${cur.bn}`;
+  document.getElementById("ref-meta").textContent = `${cur.regs}/512 regs \u2022 ${cur.lds} KB LDS (stages=2)`;
+  let maxT = 0;
+  cur.ref.forEach(rr => rr.forEach(x => { if (x.ok && x.t > maxT) maxT = x.t; }));
+  const cols = ["row_major", "xcd(W=8,C=32)", "xcd + ping-pong"];
+  let rhtml = '<div class="gs-hdr">Stages</div>' + cols.map(x => `<div class="gs-hdr">${x}</div>`).join("");
+  cur.ref.forEach((rr, idx) => {
+    rhtml += `<div class="gs-hdr">st = ${idx+1}</div>`;
+    rr.forEach(x => {
+      if (!x.ok) {
+        rhtml += `<div class="gs-cell pruned"><div class="gs-val">&times;</div><div class="gs-sub">${x.why}</div></div>`;
+      } else {
+        const isWin = x.t === maxT;
+        const alpha = (0.06 + (x.t / 8500) * 0.35).toFixed(2);
+        rhtml += `<div class="gs-cell${isWin ? " winner" : ""}" style="${isWin ? "" : `background:rgba(217,27,36,${alpha});color:#0f172a`};cursor:default"><div class="gs-val">${isWin ? "&#9733; " : ""}${x.t}</div><div class="gs-sub">L2 ${x.l2}%</div></div>`;
+      }
+    });
+  });
+  document.getElementById("phase-b-grid").innerHTML = rhtml;
+  const gain = (maxT / cur.t).toFixed(2);
+  document.getElementById("ref-note").innerHTML = `<b>Phase B gain on ${cur.bm}&times;${cur.bn}:</b> <code>${cur.t} &rarr; ${maxT} TFLOPS</code> (<b>${gain}&times;</b> from HipKittens XCD swizzle + ping-pong). Try clicking <code>128&times;512</code>: it jumps 3128 &rarr; <b>7004 TFLOPS</b> in Phase B, beating <code>256&times;128</code>—showing why Phase A promotes Top-K shapes!`;
+}
+function selectTile(r, c) { selR = r; selC = c; renderGridSearch(); }
+renderGridSearch();
+</script>
+</body>
+</html>

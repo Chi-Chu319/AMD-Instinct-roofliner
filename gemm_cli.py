@@ -7,9 +7,9 @@ import json
 import sys
 from typing import Any, Dict, List, Optional
 
-from analysis.analyzer import analyze
-from analysis.types import KernelConfig, ProblemSpec
-from optimizer.gemm_optimizer import optimize
+from analyzers.gemm.analyzer import analyze
+from analyzers.gemm.types import KernelConfig, ProblemSpec
+from optimizers.gemm_optimizer import optimize
 from renderers.gemm import render_analysis, render_optimization
 from specs.loader import list_specs, load_spec
 

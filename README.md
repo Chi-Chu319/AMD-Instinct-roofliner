@@ -24,7 +24,7 @@ Designed with a **JSON-first architecture** to guide AI agents and kernel engine
                                       |
                                       v
 +==============================================================================+
-|                  PURE JSON ANALYSIS ENGINE  (analysis/)                      |
+|                  PURE JSON ANALYSIS ENGINE  (analyzers/)                      |
 |         Deterministic calculator -- each module has its own README.md        |
 |                                                                              |
 |  [1. roofline/]   Problem & Tile AI, HBM/L3/L2 ridge, MoE M-padding, regime  |
@@ -42,7 +42,7 @@ Designed with a **JSON-first architecture** to guide AI agents and kernel engine
                       |                               |
                       v                               v
 +----------------------------------------+   +---------------------------------+
-|   REGIME-GUIDED OPTIMIZER (optimizer/) |   |      DIRECT CONSUMERS           |
+|   REGIME-GUIDED OPTIMIZER (optimizers/) |   |      DIRECT CONSUMERS           |
 |   Consumes ONLY analysis JSON          |   |                                 |
 |                                        |   |  * gemm_cli.py / attn_cli.py +  |
 |   1. Classify regime (mem vs compute)  |   |    renderers/ (text reports)    |
@@ -60,17 +60,19 @@ Designed with a **JSON-first architecture** to guide AI agents and kernel engine
 
 ## Subsystems & Docs
 
-- **Consolidated Memory Architecture & Little's Law Guide**: [`analysis/memory_architecture.md`](analysis/memory_architecture.md) — Layered diagram of VGPR / LDS / L2 / L3 / HBM duplicate-catching, separate `A`/`B` pools, additive VMEM time, and Little's Law (`wgs_per_cu × num_stages`).
-- **`analysis/` (Pure JSON Calculation Engine)**: Zero search logic. Given `(ProblemSpec, KernelConfig, HardwareSpec)`, returns structured JSON covering every hardware constraint, with dedicated READMEs:
-  - [`analysis/roofline/README.md`](analysis/roofline/README.md) — Problem/tile AI, HBM/L3/L2 ridge points, mixed-precision `(A, B, MFMA, Out)` dtypes, MoE padding waste, regime classification.
-  - [`analysis/workgroup/README.md`](analysis/workgroup/README.md) — Grid sizing, `(waves_m × waves_n × waves_k)` splits (including in-WG LDS wave Split-K with zero HBM traffic), un-capped `wgs_per_cu`, wave quantization, Split-K overhead & Stream-K hint.
-  - [`analysis/registers/README.md`](analysis/registers/README.md) — Unified 512 VGPR+AGPR pool, live FP32/FP64 accumulators, `max(input_bytes, mfma_bytes)` operand sizing for quant/dequant, **VGPR prefetch queues** (`num_stages`) for LDS-bypassed operands, spill detection & occupancy cap.
-  - [`analysis/lds/README.md`](analysis/lds/README.md) — Selective LDS bypass (`auto` / `a_only` / `b_only` / `none`), static decode LDS buffer, disjoint-lifetime `waves_k` epilogue reduction buffer, CDNA4 32W/64R bank asymmetry, bank conflicts & XOR swizzle.
-  - [`analysis/cache/README.md`](analysis/cache/README.md) — Separate `A` & `B` compulsory + duplicated pools (decode MoE vs. long-context sorted MoE), masked VMEM loads, additive VMEM time (`compulsory HBM + HBM spills + L3 hits + L2 hits`), and HipKittens `(W, C)` XCD swizzling.
-  - [`analysis/pipeline/README.md`](analysis/pipeline/README.md) — Sorted 4-pipe `% of #1` model (**MFMA / VMEM / LDS / VALU**), CDNA3 (4 B/lane) vs. CDNA4 (16 B/lane) `direct_to_lds` VMEM issue cycles, hot-loop per-element `--valu-ops-mk/nk/mn` (64 ops/cyc/CU), and HipKittens `8_wave_ping_pong` vs. `4_wave_interleave` scheduling.
-  - [`analysis/attention/README.md`](analysis/attention/README.md) — Forward Attention engine (MHA/GQA, cross-attention `Sq != Skv`, causal XCD-per-head load balancing, `v_dtype="none"` for MLA/shared KV, FlashDecoding `split_kv`, and CDNA3/CDNA4 `v_exp_f32` online softmax VALU).
-- **`optimizer/` (Regime-Guided Multi-Factor Optimizers)**:
-  - `optimizer/gemm_optimizer.py` (GEMM/MoE) & `optimizer/attn_optimizer.py` (Attention) — consume `analysis/` JSON directly to find Top-K Pareto configs, narrowed autotune search bounds, and agent guidance ([`optimizer/README.md`](optimizer/README.md)).
+- **Shared Hardware Primitives & Reference Docs (`analyzers/core/`)**: Workload-agnostic CDNA3/CDNA4 primitives (`mfma.py`, `lds_model.py`, `memory_model.py`, `pipe_ranker.py`) and hardware reference docs:
+  - [`analyzers/core/memory_architecture.md`](analyzers/core/memory_architecture.md) — Layered diagram of VGPR / LDS / L2 / L3 / HBM duplicate-catching, separate operand pools, additive VMEM time, and Little's Law (`wgs_per_cu × num_stages`).
+  - [`analyzers/core/roofline.md`](analyzers/core/roofline.md) — Problem/tile AI, HBM/L3/L2 ridge points, mixed-precision dtypes, padding waste, regime classification.
+  - [`analyzers/core/workgroup.md`](analyzers/core/workgroup.md) — Grid sizing, wave splits, un-capped `wgs_per_cu`, wave quantization, Split-K overhead & Stream-K hint.
+  - [`analyzers/core/registers.md`](analyzers/core/registers.md) — Unified 512 VGPR+AGPR pool, live accumulators, `max(input_bytes, mfma_bytes)` operand sizing, **VGPR prefetch queues** (`num_stages`), spill detection & occupancy cap.
+  - [`analyzers/core/lds.md`](analyzers/core/lds.md) — Selective LDS bypass, static decode LDS buffer, disjoint-lifetime epilogue reduction buffer, CDNA4 32W/64R bank asymmetry, bank conflicts & XOR swizzle.
+  - [`analyzers/core/cache.md`](analyzers/core/cache.md) — Separate compulsory + duplicated operand pools, masked VMEM loads, additive VMEM time (`compulsory HBM + HBM spills + L3 hits + L2 hits`), and HipKittens `(W, C)` XCD swizzling.
+  - [`analyzers/core/pipeline.md`](analyzers/core/pipeline.md) — Sorted 4-pipe `% of #1` model (**MFMA / VMEM / LDS / VALU**), CDNA3 (4 B/lane) vs. CDNA4 (16 B/lane) `direct_to_lds` VMEM issue cycles, hot-loop per-element VALU ops (64 ops/cyc/CU), and HipKittens `8_wave_ping_pong` vs. `4_wave_interleave` scheduling.
+- **Workload Analytical Engines (`analyzers/gemm/` & `analyzers/attention/`)**: Zero search logic; mirror layout (`types.py`, `roofline.py`, `workgroup.py`, `registers.py`, `lds.py`, `cache.py`, `pipeline.py`, `analyzer.py`):
+  - [`analyzers/gemm/README.md`](analyzers/gemm/README.md) — Dense GEMM, mixed-precision (`W4A16`, `W8A16`), and MoE (`E` routed + `shared_experts`).
+  - [`analyzers/attention/README.md`](analyzers/attention/README.md) — Forward Attention (MHA/GQA, cross-attention `Sq != Skv`, causal XCD-per-head load balancing, `v_dtype="none"` for MLA/shared KV, FlashDecoding `split_kv`, and CDNA3/CDNA4 `v_exp_f32` online softmax VALU).
+- **`optimizers/` (Regime-Guided Multi-Factor Optimizers)**:
+  - `optimizers/gemm_optimizer.py` (GEMM/MoE) & `optimizers/attn_optimizer.py` (Attention) — consume `analyzers/` JSON directly to find Top-K Pareto configs, narrowed autotune search bounds, and agent guidance ([`optimizers/README.md`](optimizers/README.md)).
 - **`specs/` (Extensible Hardware Specs)**: Base architectures (`gfx942`, `gfx950`) + variant SKUs (`gfx942_mi308x`, `gfx950_mi350x`) using `"extends"` inheritance ([`specs/schema.md`](specs/schema.md)).
 - **`gemm_cli.py` / `attn_cli.py` & `renderers/`**: Thin CLI entrypoints and terminal renderers (`renderers/gemm.py`, `renderers/attention.py`) that emit raw JSON (`--format json`) or human-readable reports (`--format text`).
 
@@ -78,9 +80,9 @@ Designed with a **JSON-first architecture** to guide AI agents and kernel engine
 All Markdown documentation is **co-located with the code it explains** (no separate `docs/` directory):
 - `README.md` — Repo overview, architecture diagram, CLI quick start, and Python API.
 - `specs/schema.md` — Hardware specification schema and SKU inheritance guide.
-- `analysis/memory_architecture.md` — High-level memory hierarchy & Little's Law reference spanning VMEM, L3/L2, LDS, and VGPRs.
-- `analysis/<module>/README.md` — Focused formulas, failure modes, and agent tuning tips for each sub-analyzer.
-- `optimizer/README.md` — Regime-guided 4-step search and scoring strategy.
+- `analyzers/core/*.md` — Shared CDNA3/CDNA4 hardware component docs (`memory_architecture.md`, `roofline.md`, `workgroup.md`, `registers.md`, `lds.md`, `cache.md`, `pipeline.md`).
+- `analyzers/gemm/README.md` & `analyzers/attention/README.md` — Workload-specific analytical engine overviews.
+- `optimizers/README.md` — Regime-guided 4-step search and scoring strategy.
 
 ## Quick Start
 
@@ -155,8 +157,8 @@ python3 attn_cli.py optimize -B 1 --hq 128 --hkv 1 --sq 1 --skv 16384 -D 576 --d
 ## Python API (for Agents & Automation)
 
 ```python
-from analysis import KernelConfig, ProblemSpec, analyze
-from optimizer import optimize
+from analyzers import KernelConfig, ProblemSpec, analyze
+from optimizers import optimize
 
 problem = ProblemSpec(
     M=4096, N=4096, K=4096,
@@ -171,7 +173,7 @@ report_json = analyze(problem, best_cfg, arch="gfx942")
 
 ## Roadmap
 
-- **Backward Attention / Additional Kernel Families (Future)**: Add optional fused backward-pass / sparse-attention extensions on top of `analysis/core/`.
+- **Backward Attention / Additional Kernel Families (Future)**: Add optional fused backward-pass / sparse-attention extensions on top of `analyzers/core/`.
 
 ## Running Tests
 

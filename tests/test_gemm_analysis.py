@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from analysis import KernelConfig, ProblemSpec, analyze
+from analyzers import KernelConfig, ProblemSpec, analyze
 from renderers.gemm import render_analysis
 from specs import list_specs, load_spec
 

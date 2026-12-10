@@ -7,8 +7,8 @@ import subprocess
 import sys
 import unittest
 
-from analysis import ProblemSpec
-from optimizer import optimize
+from analyzers import ProblemSpec
+from optimizers import optimize
 from renderers.gemm import render_optimization
 
 
@@ -107,7 +107,7 @@ class TestOptimizerAndCLI(unittest.TestCase):
 
 
     def test_optimizer_uncapped_wgs_per_cu_and_waves_k(self) -> None:
-        from optimizer.gemm_search_space import generate_coarse_candidates
+        from optimizers.gemm_search_space import generate_coarse_candidates
         from specs import load_spec
 
         prob = ProblemSpec(M=1, N=4096, K=5120, dtype="fp8", num_experts=64, top_k=8)

@@ -7,9 +7,9 @@ import subprocess
 import sys
 import unittest
 
-from analysis.attention import AttentionKernelConfig, AttentionProblemSpec, analyze_attention
+from analyzers.attention import AttentionKernelConfig, AttentionProblemSpec, analyze_attention
 from renderers.attention import render_attention_analysis, render_attention_optimization
-from optimizer.attn_optimizer import optimize_attention
+from optimizers.attn_optimizer import optimize_attention
 
 
 class TestAttentionEngine(unittest.TestCase):
