@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Optional
 
+from analyzers.core.memory_model import compute_additive_vmem_time
 from analyzers.gemm.types import KernelConfig, ProblemSpec
 from specs.loader import resolve_problem_dtypes
 from utils import cdiv, clamp
@@ -77,16 +78,6 @@ def analyze_cache(
     cache = hw_spec["cache"]
     l2_xcd = int(cache["l2_bytes_per_xcd"])
     l3_bytes = int(cache["l3_bytes"])
-
-    l2_bw = float(cache["l2_bandwidth_bytes_per_sec"])
-    l3_bw = float(cache["l3_bandwidth_bytes_per_sec"])
-    hbm_peak = float(hw_spec["mem"]["bandwidth_bytes_per_sec"])
-    hbm_bw = hbm_peak * float(hw_spec["mem"].get("achievable_bw_ratio", 0.80))
-    hbm_miss_bw = hbm_peak * float(hw_spec["mem"].get("miss_bw_ratio", 0.625))
-
-    l2_lat = float(cache["l2_latency_cycles"])
-    l3_lat = float(cache["l3_latency_cycles"])
-    hbm_lat = float(hw_spec["mem"]["latency_cycles"])
 
     active_routed = problem.active_routed_experts
     shared_experts = problem.shared_experts
@@ -203,29 +194,24 @@ def analyze_cache(
     b_l3_bytes = b_routed_l3_bytes + b_shared_l3_bytes
     b_spill_bytes = b_routed_spill_bytes + b_shared_spill_bytes
 
-    # 3. Combine A and B pools into unified compulsory + duplicated VMEM time
+    # 3. Combine A and B pools via shared 4-bucket additive VMEM model
     compulsory_ab = a_compulsory + b_compulsory
     wg_vmem_bytes = a_wg_vmem + b_wg_vmem
     compulsory_hbm_bytes = min(compulsory_ab, wg_vmem_bytes)
     duplicated_bytes = a_dup + b_dup
-    duplication_factor = wg_vmem_bytes / compulsory_hbm_bytes if compulsory_hbm_bytes > 0 else 1.0
-
     l2_hit_bytes = a_l2_bytes + b_l2_bytes
     l3_hit_bytes = a_l3_bytes + b_l3_bytes
     hbm_spill_bytes = a_spill_bytes + b_spill_bytes
 
-    t_comp_us = (compulsory_hbm_bytes / hbm_bw) * 1e6
-    t_spill_us = (hbm_spill_bytes / hbm_miss_bw) * 1e6
-    t_l3_us = (l3_hit_bytes / l3_bw) * 1e6
-    t_l2_us = (l2_hit_bytes / l2_bw) * 1e6
-    total_vmem_us = t_comp_us + t_spill_us + t_l3_us + t_l2_us
-
-    eff_bw = (wg_vmem_bytes / (total_vmem_us * 1e-6)) if total_vmem_us > 0 else hbm_bw
-    frac_l2 = l2_hit_bytes / wg_vmem_bytes if wg_vmem_bytes > 0 else 0.0
-    frac_l3 = l3_hit_bytes / wg_vmem_bytes if wg_vmem_bytes > 0 else 0.0
-    frac_hbm = (compulsory_hbm_bytes + hbm_spill_bytes) / wg_vmem_bytes if wg_vmem_bytes > 0 else 1.0
-    hbm_floor = compulsory_hbm_bytes / wg_vmem_bytes if wg_vmem_bytes > 0 else 1.0
-    eff_lat = frac_l2 * l2_lat + frac_l3 * l3_lat + frac_hbm * hbm_lat
+    mem_stats = compute_additive_vmem_time(
+        compulsory_hbm_bytes=compulsory_hbm_bytes,
+        hbm_spill_bytes=hbm_spill_bytes,
+        l3_hit_bytes=l3_hit_bytes,
+        l2_hit_bytes=l2_hit_bytes,
+        hw_spec=hw_spec,
+    )
+    frac_l2 = mem_stats["memory_hierarchy"]["frac_l2"]
+    frac_l3 = mem_stats["memory_hierarchy"]["frac_l3"]
     eff_l2_reuse = 1.0 / (1.0 - frac_l2) if frac_l2 < 1.0 else 10.0
 
     raw_st = (g_m * g_n) * (eff_bm + eff_bn)
@@ -306,31 +292,8 @@ def analyze_cache(
                 "shared_l2_hit_bytes": round(b_shared_l2_bytes, 1),
             },
         },
-        "vmem_decomposition": {
-            "total_wg_vmem_bytes": round(wg_vmem_bytes, 1),
-            "compulsory_hbm_bytes": round(compulsory_hbm_bytes, 1),
-            "duplicated_bytes": round(duplicated_bytes, 1),
-            "duplication_factor": round(duplication_factor, 2),
-            "l2_hit_bytes": round(l2_hit_bytes, 1),
-            "l3_hit_bytes": round(l3_hit_bytes, 1),
-            "hbm_spill_bytes": round(hbm_spill_bytes, 1),
-            "compulsory_hbm_time_us": round(t_comp_us, 3),
-            "hbm_spill_miss_time_us": round(t_spill_us, 3),
-            "l3_hit_time_us": round(t_l3_us, 3),
-            "l2_hit_time_us": round(t_l2_us, 3),
-            "total_vmem_time_us": round(total_vmem_us, 3),
-        },
-        "memory_hierarchy": {
-            "frac_l2": round(frac_l2, 4),
-            "frac_l3": round(frac_l3, 4),
-            "frac_hbm": round(frac_hbm, 4),
-            "compulsory_hbm_floor_frac": round(hbm_floor, 4),
-            "effective_bw_bytes_per_sec": round(eff_bw, 1),
-            "effective_bw_tb_per_sec": round(eff_bw / 1e12, 2),
-            "effective_vmem_latency_cycles": round(eff_lat, 1),
-            "total_wg_vmem_bytes": wg_vmem_bytes,
-            "estimated_hbm_bytes": round(compulsory_hbm_bytes + hbm_spill_bytes, 1),
-        },
+        "vmem_decomposition": mem_stats["vmem_decomposition"],
+        "memory_hierarchy": mem_stats["memory_hierarchy"],
         "warnings": warnings,
     }
 

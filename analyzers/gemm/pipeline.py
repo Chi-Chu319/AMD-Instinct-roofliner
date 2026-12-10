@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from analyzers.core.lds_model import compute_vmem_issue_cycles
+from analyzers.core.memory_model import compute_littles_law_hiding
+from analyzers.core.pipe_ranker import rank_four_pipes
 from analyzers.gemm.types import KernelConfig, ProblemSpec
 from specs.loader import resolve_problem_dtypes
-from utils import cdiv
 
 
 def analyze_pipeline(
@@ -50,22 +52,16 @@ def analyze_pipeline(
     cu_vmem_bytes = wgs_cu * (a_vmem_wg + b_vmem_wg)
     vmem_bw_cyc = cu_vmem_bytes / cu_b_per_cyc if cu_b_per_cyc > 0 else 0.0
 
-    wave_size = int(hw_spec["wavefront_size"])
     d2lds_active = bool(reg_report["uses_direct_to_lds"])
-    d2lds_b_per_lane = int(hw_spec["lds"].get("direct_to_lds_bytes_per_lane", 16))
-    d2lds_b_per_inst = wave_size * d2lds_b_per_lane  # 256B on gfx942, 1024B on gfx950
-    vgpr_load_b_per_inst = wave_size * 16            # 1024B (buffer_load_dwordx4)
-
     a_lds = bool(lds_report["bypass"]["a_uses_lds"])
     b_lds = bool(lds_report["bypass"]["b_uses_lds"])
     d2lds_bytes_wg = (a_vmem_wg if (d2lds_active and a_lds) else 0.0) + (
         b_vmem_wg if (d2lds_active and b_lds) else 0.0
     )
     vgpr_bytes_wg = (a_vmem_wg + b_vmem_wg) - d2lds_bytes_wg
-    vmem_insts_cu = wgs_cu * (
-        (d2lds_bytes_wg / d2lds_b_per_inst) + (vgpr_bytes_wg / vgpr_load_b_per_inst)
+    vmem_issue_cyc, d2lds_b_per_lane = compute_vmem_issue_cycles(
+        d2lds_bytes_wg, vgpr_bytes_wg, wgs_cu, hw_spec
     )
-    vmem_issue_cyc = (vmem_insts_cu * 4.0) / simds_per_cu
     vmem_cyc = max(vmem_bw_cyc, vmem_issue_cyc)
 
     # 3. LDS cycles per CU per K-tile (plus amortized waves_k epilogue reduction when waves_k > 1)
@@ -117,51 +113,33 @@ def analyze_pipeline(
         valu_cyc = (wgs_cu * waves_wg * (base_valu_wave + quant_extra)) / simds_per_cu
         valu_src = "inferred"
 
-    pipes = {
-        "mfma": round(mfma_cyc, 2),
-        "vmem": round(vmem_cyc, 2),
-        "lds": round(lds_cyc, 2),
-        "valu": round(valu_cyc, 2),
-    }
-    ranked = sorted(pipes.items(), key=lambda kv: kv[1], reverse=True)
-    dom_pipe, dom_cyc = ranked[0]
-    sec_pipe, sec_cyc = ranked[1]
+    rank_info = rank_four_pipes(mfma_cyc, vmem_cyc, lds_cyc, valu_cyc)
+    pipes = rank_info["pipes"]
+    ranked_pipes = rank_info["ranked_pipes"]
+    dom_pipe, dom_cyc = rank_info["dominant_pipe"], rank_info["dominant_cycles"]
+    sec_pipe, sec_cyc = rank_info["secondary_pipe"], rank_info["secondary_cycles"]
+    ratios_mfma = rank_info["ratios_to_mfma"]
+    pipe_share = rank_info["pipe_share"]
+    schedule_pattern = rank_info["recommended_schedule_pattern"]
 
-    ranked_pipes = [
-        {
-            "rank": idx + 1,
-            "pipe": name,
-            "cycles": cyc,
-            "pct_of_first": round((cyc / dom_cyc) * 100.0, 1) if dom_cyc > 0 else 0.0,
-        }
-        for idx, (name, cyc) in enumerate(ranked)
-    ]
-
-    ratios_mfma = {k: round(v / mfma_cyc, 3) if mfma_cyc > 0 else 0.0 for k, v in pipes.items()}
-    pipe_sum = max(1e-9, sum(pipes.values()))
-    pipe_share = {k: round(v / pipe_sum, 3) for k, v in pipes.items()}
-
-    # HipKittens Sec. 3.3.2 scheduling pattern recommendation based on #2 vs #1 balance
-    sec_pct = ranked_pipes[1]["pct_of_first"]
-    schedule_pattern = "8_wave_ping_pong" if sec_pct >= 55.0 else "4_wave_interleave"
-
-    # Latency hiding checks via Little's Law:
-    # Both occupancy (wgs_cu) and prefetch depth (num_stages) contribute to in-flight VMEM on a CU:
-    #   in_flight_slots = wgs_cu * num_stages - 1  (1 slot actively consumed by compute)
-    #   hidden_vmem_cycles = in_flight_slots * cyc_per_wg
+    # Latency hiding checks via shared Little's Law primitive
     uses_lds = lds_report["bypass"]["resolved_mode"] != "none"
     vmem_lat = float(cache_report["memory_hierarchy"]["effective_vmem_latency_cycles"])
     lds_lat = float(hw_spec["lds"]["latency_cycles"]) if uses_lds else 0.0
-    cyc_per_wg = dom_cyc / max(1, wgs_cu)
-    in_flight_slots = max(0, wgs_cu * config.num_stages - 1)
-    hidden_vmem_cyc = in_flight_slots * cyc_per_wg
-    min_stages_floor = 1 if wgs_cu >= 2 else 2
-    rec_stages = max(min_stages_floor, cdiv(vmem_lat + cyc_per_wg, max(1.0, wgs_cu * cyc_per_wg)))
-    vmem_hidden = hidden_vmem_cyc >= vmem_lat
-
-    tile_vmem_bytes_1wg = a_vmem_wg + b_vmem_wg
-    in_flight_bytes_cu = in_flight_slots * tile_vmem_bytes_1wg
-    bdp_bytes_cu = cu_b_per_cyc * vmem_lat
+    ll = compute_littles_law_hiding(
+        dom_cyc=dom_cyc,
+        wgs_per_cu=wgs_cu,
+        num_stages=config.num_stages,
+        vmem_lat_cyc=vmem_lat,
+        tile_vmem_bytes_1wg=a_vmem_wg + b_vmem_wg,
+        cu_bytes_per_cyc=cu_b_per_cyc,
+    )
+    in_flight_slots = ll["in_flight_slots_per_cu"]
+    in_flight_bytes_cu = ll["in_flight_bytes_per_cu"]
+    bdp_bytes_cu = ll["bdp_required_bytes_per_cu"]
+    hidden_vmem_cyc = ll["hidden_vmem_cycles"]
+    rec_stages = ll["recommended_num_stages"]
+    vmem_hidden = ll["vmem_latency_hidden"]
 
     mfma_k_step = mfma_cyc / max(1.0, config.block_k / mfma["k"])
     rec_unroll = 2 if (uses_lds and lds_lat > 0.25 * mfma_k_step) else 1
@@ -172,8 +150,7 @@ def analyze_pipeline(
 
     stall = 1.0
     if not vmem_hidden:
-        unhidden = max(0.0, (vmem_lat - hidden_vmem_cyc) / max(1.0, dom_cyc))
-        stall += min(0.35, 0.5 * unhidden)
+        stall += min(0.35, 0.5 * ll["unhidden_ratio"])
     if not lds_hidden:
         stall += 0.08
     # Barrier/issue contention is lower when LDS is bypassed (no WG s_barrier sync needed)
