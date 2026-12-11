@@ -53,12 +53,11 @@ def analyze(
     splitk_us = float(workgroup["splitk"]["estimated_overhead_us"])
     imbalance = float(workgroup["moe_load_imbalance"])
 
-    # Account for sustained clock / scheduler / epilogue efficiency smoothly (avoids flat clipping)
-    sustained_eff = float(spec.get("compute", {}).get("achievable_mfma_ratio", 0.85))
-    kernel_us = (rounds * k_iters * eff_cyc_k * imbalance) / (clock_ghz * 1e3 * sustained_eff)
+    # First-principles cycle time at documented GPU clock (zero assumed derating ratios)
+    kernel_us = (rounds * k_iters * eff_cyc_k * imbalance) / (clock_ghz * 1e3)
 
     # Physical VMEM transfer floor: compulsory HBM + HBM cache spills + L3 hits + L2 hits + C output write
-    hbm_bw = float(roofline["hardware_ceilings"]["hbm_achievable_bw_bytes_per_sec"])
+    hbm_bw = float(roofline["hardware_ceilings"]["hbm_peak_bw_bytes_per_sec"])
     c_write_us = (float(roofline["bytes"]["c_bytes"]) / hbm_bw) * 1e6
     vmem_decomp_us = float(cache["vmem_decomposition"]["total_vmem_time_us"]) + c_write_us
 

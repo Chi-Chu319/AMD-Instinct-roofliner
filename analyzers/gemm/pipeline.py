@@ -103,9 +103,12 @@ def analyze_pipeline(
         quant_extra = (
             24.0
             if (
-                dt["is_mixed_precision"]
-                or dt["a_dtype"] in ("fp4", "fp6", "int4")
-                or dt["b_dtype"] in ("fp4", "fp6", "int4")
+                not dt.get("native_mixed_mfma", False)
+                and (
+                    dt["is_mixed_precision"]
+                    or dt["a_dtype"] in ("fp4", "mxfp4", "fp6", "mxfp6", "int4")
+                    or dt["b_dtype"] in ("fp4", "mxfp4", "fp6", "mxfp6", "int4")
+                )
             )
             else 0.0
         )

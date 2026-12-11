@@ -20,8 +20,7 @@ Hardware specifications live as JSON files in `specs/`. Variant SKUs can inherit
 - `clock_ghz`: Boost/reference GPU clock frequency in GHz.
 - `mem`:
   - `type`, `capacity_gb`
-  - `bandwidth_bytes_per_sec`: Peak HBM bandwidth in bytes/sec.
-  - `achievable_bw_ratio`: Practical sustained HBM utilization factor (e.g., `0.80`).
+  - `bandwidth_bytes_per_sec`: Documented peak HBM bandwidth in bytes/sec.
   - `latency_cycles`: Approximate round-trip HBM load latency in shader clock cycles.
 - `cache`:
   - `l1_bytes_per_cu`: Per-CU vector L1 cache size in bytes.
@@ -48,8 +47,6 @@ Hardware specifications live as JSON files in `specs/`. Variant SKUs can inherit
   - `exp_ops_per_cycle_per_cu`: Peak transcendental `v_exp_f32` ops per cycle per CU (`16` on CDNA3 `gfx942`, doubled to `32` on CDNA4 `gfx950`).
   - `issue_cycles_per_wave`: Cycles to issue a wave64 VALU op on a SIMD (`4`).
   - `default_overhead_cycles_per_k_tile`: Base loop/pointer VALU overhead per wave per K-tile.
-- `compute`:
-  - `achievable_mfma_ratio`: Practical sustained MFMA utilization cap (e.g., `0.85`).
 - `dtypes.<dtype>`:
   - `bytes`: Storage size per input element (e.g., `0.5` for `fp4`, `0.75` for `fp6`, `1` for `fp8`, `2` for `bf16`).
   - `acc_bytes`: Accumulator element size (`4` for FP32, `8` for FP64).

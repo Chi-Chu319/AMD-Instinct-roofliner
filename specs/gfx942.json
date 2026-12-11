@@ -12,7 +12,6 @@
         "type": "HBM3",
         "capacity_gb": 192,
         "bandwidth_bytes_per_sec": 5300000000000,
-        "achievable_bw_ratio": 0.80,
         "miss_bw_ratio": 0.65,
         "latency_ns": 500,
         "latency_cycles": 1050
@@ -57,9 +56,6 @@
         "exp_ops_per_cycle_per_cu": 16,
         "issue_cycles_per_wave": 4,
         "default_overhead_cycles_per_k_tile": 32
-    },
-    "compute": {
-        "achievable_mfma_ratio": 0.85
     },
     "dtypes": {
         "fp64": {

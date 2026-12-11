@@ -454,6 +454,59 @@ class TestAnalysisEngine(unittest.TestCase):
             self.assertEqual(got["u_kv_chip"], len(set().union(*k0)))
             self.assertAlmostEqual(got["spatial_l2_kv"], 1.0 - sum(len(s) for s in k0) / cnt0, places=9)
 
+    def test_mx_storage_overhead_and_sorted_prefill_moe(self) -> None:
+        # 1. MX storage overhead (+1/32 B/elem E8M0 scale) inherits tile LDS/VGPR staging without altering MFMA
+        p_fp4 = ProblemSpec(M=1024, N=1280, K=5120, a_dtype="fp8", b_dtype="fp4", out_dtype="fp8")
+        p_mx4 = ProblemSpec(M=1024, N=1280, K=5120, a_dtype="fp8", b_dtype="mxfp4", out_dtype="fp8")
+        cfg = KernelConfig(block_m=32, block_n=128, block_k=256, waves_m=1, waves_n=4, num_stages=2, lds_mode="both")
+        r_fp4 = analyze(p_fp4, cfg, arch="gfx950")
+        r_mx4 = analyze(p_mx4, cfg, arch="gfx950")
+        self.assertAlmostEqual(r_mx4["roofline"]["b_bytes_per_elem"], 0.5 + 1.0 / 32.0, places=6)
+        self.assertEqual(
+            r_mx4["roofline"]["hardware_ceilings"]["peak_tflops"],
+            r_fp4["roofline"]["hardware_ceilings"]["peak_tflops"],
+        )
+        self.assertGreater(
+            r_mx4["lds"]["capacity"]["per_wg_lds_bytes"],
+            r_fp4["lds"]["capacity"]["per_wg_lds_bytes"],
+        )
+        # Native CDNA4 f8f6f4 mixed MFMA should not inject the software-dequant VALU penalty
+        self.assertEqual(
+            r_mx4["pipeline"]["cycles_per_cu_per_k_tile"]["valu"],
+            r_fp4["pipeline"]["cycles_per_cu_per_k_tile"]["valu"],
+        )
+
+        # 2. Sorted-expert Prefill MoE: coupon_collector reduces active experts at M=128, custom counts respected
+        p_cc = ProblemSpec(
+            M=128, N=1280, K=5120, a_dtype="fp8", b_dtype="mxfp4", out_dtype="fp8",
+            num_experts=384, top_k=6, shared_experts=1,
+            moe_sorted=True, moe_routing="coupon_collector", moe_stage="gate_up_swiglu",
+        )
+        self.assertLess(p_cc.active_routed_experts, 384)
+        r_s1 = analyze(p_cc, cfg, arch="gfx950")
+        self.assertTrue(r_s1["cache"]["traversal"]["sorted_moe_grid"])
+        # Stage 1 gate_up_swiglu writes N/2 outputs per routed token
+        self.assertAlmostEqual(
+            r_s1["roofline"]["bytes"]["c_bytes"],
+            p_cc.total_routed_tokens * (1280 / 2.0) * 1.0,
+            places=1,
+        )
+
+        # Stage 2 down_reduce writes M * N reduced outputs (not M * (top_k + shared) * N)
+        p_s2 = ProblemSpec(
+            M=1024, N=5120, K=640, a_dtype="fp8", b_dtype="mxfp4", out_dtype="fp8",
+            num_experts=384, top_k=6, shared_experts=1,
+            moe_sorted=True, moe_stage="down_reduce",
+            expert_token_counts=tuple([64] * 96 + [0] * 288),
+        )
+        self.assertEqual(p_s2.active_routed_experts, 96)
+        r_s2 = analyze(p_s2, KernelConfig(block_m=32, block_n=256, block_k=128, waves_m=1, waves_n=4), arch="gfx950")
+        self.assertAlmostEqual(r_s2["roofline"]["bytes"]["c_bytes"], 1024 * 5120 * 1.0, places=1)
+        # 96 experts x 2 M-tiles each -> intra-expert L2 weight reuse keeps HBM amp near 1.0x!
+        vd = r_s2["cache"]["vmem_decomposition"]
+        amp = (vd["compulsory_hbm_bytes"] + vd["hbm_spill_bytes"]) / vd["compulsory_hbm_bytes"]
+        self.assertLess(amp, 1.10)
+
 
 if __name__ == "__main__":
     unittest.main()

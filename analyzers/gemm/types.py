@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
+
+from utils import cdiv
 
 
 @dataclass
 class ProblemSpec:
     """Problem dimensions and workload characteristics (Dense GEMM or MoE).
 
-    In dense GEMM mode (`num_experts == 1`, `top_k == 1`), computes C[M, N] = A[M, K] @ B[K, N].
-    In MoE mode (`num_experts > 1`), `M` represents the number of input tokens;
-    each token is routed to `top_k` of `num_experts` experts, so total routed
-    token-expert pairs are `M * top_k`, and each expert owns an independent
-    weight matrix B_e[K, N].
+    Supports standard dense GEMM, uniform/balanced MoE, and sorted-expert Prefill MoE
+    (`moe_sorted=True`, `moe_routing`, `expert_token_counts`, `moe_stage`).
     """
+
+    VALID_MOE_ROUTINGS = ("uniform", "coupon_collector", "zipf", "custom")
+    VALID_MOE_STAGES = ("standard", "gate_up_swiglu", "down_reduce")
 
     M: int
     N: int
@@ -29,6 +31,11 @@ class ProblemSpec:
     top_k: int = 1
     shared_experts: int = 0  # DeepSeek/Qwen-style always-active shared experts (each sees all M tokens)
     load_imbalance: float = 1.0
+    moe_sorted: bool = False
+    moe_routing: str = "uniform"
+    zipf_alpha: float = 1.0
+    expert_token_counts: Optional[Tuple[int, ...]] = None
+    moe_stage: str = "standard"
     valu_ops_mk: float = 0.0  # Hot-loop VALU ops per element of A (BM x BK) per K-tile
     valu_ops_nk: float = 0.0  # Hot-loop VALU ops per element of B (BN x BK) per K-tile
     valu_ops_mn: float = 0.0  # Hot-loop VALU ops per element of C/acc (BM x BN) per K-tile
@@ -46,6 +53,18 @@ class ProblemSpec:
             raise ValueError(f"shared_experts must be >= 0, got {self.shared_experts}")
         if self.load_imbalance < 1.0:
             raise ValueError(f"load_imbalance must be >= 1.0, got {self.load_imbalance}")
+        if self.moe_routing not in self.VALID_MOE_ROUTINGS:
+            raise ValueError(f"Invalid moe_routing '{self.moe_routing}'. Choose from {self.VALID_MOE_ROUTINGS}")
+        if self.moe_stage not in self.VALID_MOE_STAGES:
+            raise ValueError(f"Invalid moe_stage '{self.moe_stage}'. Choose from {self.VALID_MOE_STAGES}")
+        if self.zipf_alpha < 0.0:
+            raise ValueError(f"zipf_alpha must be >= 0, got {self.zipf_alpha}")
+        if self.expert_token_counts is not None:
+            self.expert_token_counts = tuple(int(c) for c in self.expert_token_counts if int(c) >= 0)
+            if not self.expert_token_counts:
+                raise ValueError("expert_token_counts must contain at least one non-negative integer")
+            self.moe_routing = "custom"
+            self.moe_sorted = True
         for name, val in (
             ("valu_ops_mk", self.valu_ops_mk),
             ("valu_ops_nk", self.valu_ops_nk),
@@ -53,7 +72,6 @@ class ProblemSpec:
         ):
             if val < 0:
                 raise ValueError(f"{name} must be >= 0, got {val}")
-        # Default a_dtype / b_dtype to dtype when not explicitly specified
         if self.a_dtype is None:
             self.a_dtype = self.dtype
         if self.b_dtype is None:
@@ -63,8 +81,72 @@ class ProblemSpec:
     def is_moe(self) -> bool:
         return self.num_experts > 1 or self.shared_experts > 0
 
+    def resolve_routed_expert_tokens(self) -> Tuple[int, ...]:
+        """Return per-active-routed-expert token counts (sorted descending, all > 0)."""
+        if self.expert_token_counts is not None:
+            active = tuple(sorted((c for c in self.expert_token_counts if c > 0), reverse=True))
+            return active if active else (1,)
+
+        total_pairs = self.M * self.top_k
+        e_total = self.num_experts
+        if e_total <= 1:
+            return (total_pairs,)
+
+        if self.moe_routing == "coupon_collector":
+            p_miss = (1.0 - self.top_k / e_total) ** self.M
+            e_act = max(1, min(e_total, total_pairs, round(e_total * (1.0 - p_miss))))
+            q, rem = divmod(total_pairs, e_act)
+            return tuple([q + 1] * rem + [q] * (e_act - rem))
+
+        if self.moe_routing == "zipf":
+            weights = [1.0 / ((i + 1) ** self.zipf_alpha) for i in range(e_total)]
+            w_sum = sum(weights)
+            raw = [min(self.M, int(round(total_pairs * w / w_sum))) for w in weights]
+            diff = total_pairs - sum(raw)
+            idx = 0
+            while diff > 0 and idx < e_total:
+                add = min(diff, self.M - raw[idx])
+                raw[idx] += add
+                diff -= add
+                idx += 1
+            idx = e_total - 1
+            while diff < 0 and idx >= 0:
+                sub = min(-diff, raw[idx])
+                raw[idx] -= sub
+                diff += sub
+                idx -= 1
+            active = tuple(sorted((c for c in raw if c > 0), reverse=True))
+            return active if active else (total_pairs,)
+
+        e_act = min(e_total, total_pairs)
+        q, rem = divmod(total_pairs, e_act)
+        return tuple([q + 1] * rem + [q] * (e_act - rem))
+
+    def routed_m_tile_counts(self, block_m: int) -> Tuple[int, ...]:
+        """Exact M-tile count per active routed expert."""
+        if self.moe_routing == "uniform" and not self.moe_sorted and self.expert_token_counts is None:
+            e_act = self.active_routed_experts
+            tiles_each = cdiv(self.avg_m_per_routed_expert, block_m)
+            return (tiles_each,) * e_act
+        return tuple(cdiv(tok, block_m) for tok in self.resolve_routed_expert_tokens())
+
+    def build_sorted_tile_expert_ids(self, block_m: int, include_shared: bool = True) -> Tuple[int, ...]:
+        """Build concatenated `expert_id` array indexed by sorted M-tile (routed + optional shared)."""
+        routed_tiles = self.routed_m_tile_counts(block_m)
+        ids = []
+        for e_idx, m_tiles in enumerate(routed_tiles):
+            ids.extend([e_idx] * m_tiles)
+        if include_shared and self.shared_experts > 0:
+            base = len(routed_tiles)
+            sh_tiles = cdiv(self.M, block_m)
+            for s_idx in range(self.shared_experts):
+                ids.extend([base + s_idx] * sh_tiles)
+        return tuple(ids)
+
     @property
     def routed_only_tokens(self) -> int:
+        if self.expert_token_counts is not None:
+            return sum(self.expert_token_counts)
         return self.M * self.top_k
 
     @property
@@ -80,6 +162,8 @@ class ProblemSpec:
     def active_routed_experts(self) -> int:
         if self.num_experts <= 1:
             return 1
+        if self.expert_token_counts is not None or self.moe_routing != "uniform":
+            return len(self.resolve_routed_expert_tokens())
         return min(self.num_experts, self.routed_only_tokens)
 
     @property
@@ -88,15 +172,18 @@ class ProblemSpec:
 
     @property
     def avg_m_per_routed_expert(self) -> float:
-        return self.routed_only_tokens / self.active_routed_experts
+        return self.routed_only_tokens / max(1, self.active_routed_experts)
 
     @property
     def avg_m_per_active_expert(self) -> float:
-        return self.total_routed_tokens / self.active_experts
+        return self.total_routed_tokens / max(1, self.active_experts)
 
     @property
     def hottest_m_per_expert(self) -> float:
-        routed_hot = min(float(self.M), self.avg_m_per_routed_expert * self.load_imbalance)
+        if self.expert_token_counts is not None or self.moe_routing == "zipf":
+            routed_hot = float(max(self.resolve_routed_expert_tokens()))
+        else:
+            routed_hot = min(float(self.M), self.avg_m_per_routed_expert * self.load_imbalance)
         return max(routed_hot, float(self.M)) if self.shared_experts > 0 else routed_hot
 
     def to_dict(self) -> Dict[str, Any]:
@@ -111,21 +198,10 @@ class ProblemSpec:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ProblemSpec":
         valid_fields = {
-            "M",
-            "N",
-            "K",
-            "dtype",
-            "a_dtype",
-            "b_dtype",
-            "mfma_dtype",
-            "out_dtype",
-            "num_experts",
-            "top_k",
-            "shared_experts",
-            "load_imbalance",
-            "valu_ops_mk",
-            "valu_ops_nk",
-            "valu_ops_mn",
+            "M", "N", "K", "dtype", "a_dtype", "b_dtype", "mfma_dtype", "out_dtype",
+            "num_experts", "top_k", "shared_experts", "load_imbalance",
+            "moe_sorted", "moe_routing", "zipf_alpha", "expert_token_counts", "moe_stage",
+            "valu_ops_mk", "valu_ops_nk", "valu_ops_mn",
         }
         filtered = {k: v for k, v in data.items() if k in valid_fields}
         return cls(**filtered)

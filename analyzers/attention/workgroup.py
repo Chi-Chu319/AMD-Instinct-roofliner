@@ -194,9 +194,7 @@ def analyze_attention_workgroup(
         )
         causal_imb = max(xcd_imb, tail_imb)
 
-    hbm_bw = float(hw_spec["mem"]["bandwidth_bytes_per_sec"]) * float(
-        hw_spec["mem"].get("achievable_bw_ratio", 0.80)
-    )
+    hbm_bw = float(hw_spec["mem"]["bandwidth_bytes_per_sec"])
     if config.split_kv > 1:
         q_elems = problem.batch * problem.num_q_heads * problem.seqlen_q
         part_bytes = q_elems * config.split_kv * (problem.head_dim * acc_b + 4.0)

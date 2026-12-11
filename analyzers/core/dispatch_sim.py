@@ -407,3 +407,154 @@ def simulate_attention_dispatch(
         "l3_carry_kv": l3_carry_kv,
         "xcd_kv_locality": xcd_kv_loc,
     }
+
+
+@lru_cache(maxsize=4096)
+def simulate_sorted_moe_dispatch(
+    tile_expert_ids: Tuple[int, ...],
+    num_pid_n: int,
+    window_m: int,
+    chunk_size: int,
+    num_xcds: int,
+    slots_per_xcd: int,
+    num_rounds: int = 2,
+    serpentine: bool = False,
+) -> Dict[str, Any]:
+    """Simulate a concatenated sorted-expert MoE grid `(len(tile_expert_ids), num_pid_n)`.
+
+    A-tile reuse is keyed by `m_tile`; B-tile reuse is keyed by `(expert_id[m_tile], n)`
+    so weight reuse only occurs across M-tiles belonging to the same expert.
+    """
+    nm = len(tile_expert_ids)
+    nn = max(1, num_pid_n)
+    if nm <= 0:
+        return simulate_gemm_dispatch(1, nn, window_m, chunk_size, num_xcds, slots_per_xcd, num_rounds, serpentine)
+
+    w = max(1, min(window_m, nm))
+    c = max(1, chunk_size)
+    nx = max(1, num_xcds)
+    slots = max(1, slots_per_xcd)
+    n_rnd = max(1, num_rounds)
+    total = nm * nn
+    band_w = w * nn
+
+    rm_s: List[List[set[int]]] = []
+    rb_s: List[List[set[int]]] = []
+    re_s: List[List[set[int]]] = []
+    rw_c: List[List[int]] = []
+
+    for r in range(n_rnd):
+        r_ms: List[set[int]] = []
+        r_bs: List[set[int]] = []
+        r_es: List[set[int]] = []
+        r_cnts: List[int] = []
+        base_slot = r * slots
+        end_slot = base_slot + slots
+        for x in range(nx):
+            ms: set[int] = set()
+            bs: set[int] = set()
+            es: set[int] = set()
+            cnt = 0
+            s = base_slot
+            while s < end_slot:
+                if c == 1:
+                    p_lo = s * nx + x
+                    if p_lo >= total:
+                        break
+                    p_hi = p_lo + 1
+                    step = 1
+                else:
+                    chunk_idx, in_chunk = divmod(s, c)
+                    step = min(c - in_chunk, end_slot - s)
+                    p_lo = (chunk_idx * nx + x) * c + in_chunk
+                    if p_lo >= total:
+                        break
+                    p_hi = min(total, p_lo + step)
+                p = p_lo
+                while p < p_hi:
+                    band = p // band_w
+                    band_start = band * band_w
+                    m0 = band * w
+                    bh = min(w, nm - m0)
+                    seg_end = min(p_hi, band_start + bh * nn)
+                    rev = serpentine and ((band & 1) == 1)
+                    while p < seg_end:
+                        in_band = p - band_start
+                        col = in_band // bh
+                        n_idx = (nn - 1 - col) if rev else col
+                        m_idx = m0 + (in_band - col * bh)
+                        exp_id = tile_expert_ids[m_idx]
+                        ms.add(m_idx)
+                        bs.add(exp_id * nn + n_idx)
+                        es.add(exp_id)
+                        cnt += 1
+                        p += 1
+                if p_hi == total and c > 1:
+                    break
+                s += step
+            r_ms.append(ms)
+            r_bs.append(bs)
+            r_es.append(es)
+            r_cnts.append(cnt)
+        if sum(r_cnts) == 0:
+            break
+        rm_s.append(r_ms)
+        rb_s.append(r_bs)
+        re_s.append(r_es)
+        rw_c.append(r_cnts)
+
+    if not rw_c:
+        return {
+            "window_m": w, "chunk_size": c, "rounds_simulated": 0,
+            "avg_u_m_per_xcd": 1.0, "avg_u_b_per_xcd": 1.0, "avg_u_e_per_xcd": 1.0,
+            "u_m_chip": 1, "u_b_chip": 1, "u_e_chip": 1,
+            "spatial_l2_a": 0.0, "spatial_l2_b": 0.0,
+            "spatial_l3_a": 0.0, "spatial_l3_b": 0.0,
+            "l2_carry_a": 0.0, "l2_carry_b": 0.0,
+            "l3_carry_a": 0.0, "l3_carry_b": 0.0,
+            "xcd_locality_avg": 0.0, "llc_coherence_avg": 0.0,
+        }
+
+    m0_s, b0_s, e0_s, w0_c = rm_s[0], rb_s[0], re_s[0], rw_c[0]
+    ax = sum(1 for k in w0_c if k > 0) or 1
+    sw0 = sum(w0_c)
+    sum_um0 = sum(len(s) for s in m0_s)
+    sum_ub0 = sum(len(s) for s in b0_s)
+    sum_ue0 = sum(len(s) for s in e0_s)
+    cm0 = set().union(*m0_s)
+    cb0 = set().union(*b0_s)
+    ce0 = set().union(*e0_s)
+
+    sp_l2_a = max(0.0, 1.0 - sum_um0 / sw0) if sw0 > 0 else 0.0
+    sp_l2_b = max(0.0, 1.0 - sum_ub0 / sw0) if sw0 > 0 else 0.0
+    sp_l3_a = max(0.0, 1.0 - len(cm0) / sum_um0) if sum_um0 > 0 else 0.0
+    sp_l3_b = max(0.0, 1.0 - len(cb0) / sum_ub0) if sum_ub0 > 0 else 0.0
+
+    l2_ca = l2_cb = l3_ca = l3_cb = 0.0
+    if len(rw_c) >= 2:
+        m1_s, b1_s = rm_s[1], rb_s[1]
+        sum_um1 = sum(len(s) for s in m1_s)
+        sum_ub1 = sum(len(s) for s in b1_s)
+        if sum_um1 > 0:
+            l2_ca = sum(len(m0_s[x] & m1_s[x]) for x in range(nx)) / sum_um1
+        if sum_ub1 > 0:
+            l2_cb = sum(len(b0_s[x] & b1_s[x]) for x in range(nx)) / sum_ub1
+        cm1 = set().union(*m1_s)
+        cb1 = set().union(*b1_s)
+        if cm1:
+            l3_ca = len(cm0 & cm1) / len(cm1)
+        if cb1:
+            l3_cb = len(cb0 & cb1) / len(cb1)
+
+    xcd_loc = max(0.0, 1.0 - ((sum_um0 + sum_ub0) / (2.0 * sw0))) if sw0 > 0 else 0.0
+    llc_coh = max(0.0, 1.0 - ((len(cm0) + len(cb0)) / (sum_um0 + sum_ub0))) if (sum_um0 + sum_ub0) > 0 else 0.0
+
+    return {
+        "window_m": w, "chunk_size": c, "rounds_simulated": len(rw_c),
+        "avg_u_m_per_xcd": sum_um0 / ax, "avg_u_b_per_xcd": sum_ub0 / ax, "avg_u_e_per_xcd": sum_ue0 / ax,
+        "u_m_chip": len(cm0), "u_b_chip": len(cb0), "u_e_chip": len(ce0),
+        "spatial_l2_a": sp_l2_a, "spatial_l2_b": sp_l2_b,
+        "spatial_l3_a": sp_l3_a, "spatial_l3_b": sp_l3_b,
+        "l2_carry_a": l2_ca, "l2_carry_b": l2_cb, "l3_carry_a": l3_ca, "l3_carry_b": l3_cb,
+        "xcd_locality_avg": xcd_loc, "llc_coherence_avg": llc_coh,
+    }

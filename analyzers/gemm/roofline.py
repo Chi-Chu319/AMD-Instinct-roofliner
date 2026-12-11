@@ -23,17 +23,11 @@ def analyze_roofline(
     dtype_spec = dt["mfma_spec"]
 
     peak_tflops = float(dtype_spec["tflops"])
-    mfma_ratio = float(hw_spec.get("compute", {}).get("achievable_mfma_ratio", 0.85))
-    achievable_tflops = peak_tflops * mfma_ratio
-
     hbm_bw = float(hw_spec["mem"]["bandwidth_bytes_per_sec"])
-    bw_ratio = float(hw_spec["mem"].get("achievable_bw_ratio", 0.80))
-    achievable_hbm_bw = hbm_bw * bw_ratio
     l3_bw = float(hw_spec["cache"]["l3_bandwidth_bytes_per_sec"])
     l2_bw = float(hw_spec["cache"]["l2_bandwidth_bytes_per_sec"])
 
     ridge_hbm_peak = (peak_tflops * 1e12) / hbm_bw
-    ridge_hbm_achievable = (achievable_tflops * 1e12) / achievable_hbm_bw
     ridge_l3 = (peak_tflops * 1e12) / l3_bw
     ridge_l2 = (peak_tflops * 1e12) / l2_bw
 
@@ -42,10 +36,17 @@ def analyze_roofline(
     total_flops = 2.0 * routed_tokens * problem.N * problem.K
 
     # Ideal compulsory HBM bytes: unique input tokens M (reused across top_k experts in cache)
-    # + independent weight matrix per active expert + routed outputs
+    # + independent weight matrix per active expert + stage-aware output bytes
     a_total_bytes = problem.M * problem.K * a_bytes
     b_total_bytes = active_experts * problem.N * problem.K * b_bytes
-    c_total_bytes = routed_tokens * problem.N * out_bytes
+    if problem.moe_stage == "gate_up_swiglu":
+        # Gate+Up computes N = 2*I, fuses SiLU(gate)*up -> writes N/2 intermediate elements per routed token
+        c_total_bytes = routed_tokens * (problem.N / 2.0) * out_bytes
+    elif problem.moe_stage == "down_reduce":
+        # Down-proj weighted reduction writes [M, N] reduced outputs (not M*(top_k+shared))
+        c_total_bytes = problem.M * problem.N * out_bytes
+    else:
+        c_total_bytes = routed_tokens * problem.N * out_bytes
     ideal_total_bytes = a_total_bytes + b_total_bytes + c_total_bytes
 
     splitk_extra_bytes = (
@@ -61,32 +62,29 @@ def analyze_roofline(
     tile_bytes = (config.block_m * a_bytes + config.block_n * b_bytes) * config.block_k
     ai_tile = tile_flops / tile_bytes
 
-    # Weighted M-tile padding efficiency across routed experts (avg_m_routed) and shared experts (m = M)
-    num_pid_m_routed = cdiv(problem.avg_m_per_routed_expert, config.block_m)
+    # Exact M-tile padding efficiency across routed experts (histogram-aware) and shared experts (m = M)
+    routed_m_tiles_total = sum(problem.routed_m_tile_counts(config.block_m))
     num_pid_m_shared = cdiv(problem.M, config.block_m) if problem.shared_experts > 0 else 0
-    total_m_tiles = (
-        problem.active_routed_experts * num_pid_m_routed
-        + problem.shared_experts * num_pid_m_shared
-    )
+    total_m_tiles = routed_m_tiles_total + problem.shared_experts * num_pid_m_shared
     m_pad_eff = routed_tokens / (total_m_tiles * config.block_m)
     n_pad_eff = problem.N / (cdiv(problem.N, config.block_n) * config.block_n)
     k_padded = cdiv(cdiv(problem.K, config.ksplit), config.block_k) * config.block_k * config.ksplit
     k_pad_eff = problem.K / k_padded
     total_pad_eff = m_pad_eff * n_pad_eff * k_pad_eff
 
-    t_compute_us = (total_flops / (achievable_tflops * 1e12)) * 1e6
-    t_mem_us = (ideal_total_bytes / achievable_hbm_bw) * 1e6
+    t_compute_us = (total_flops / (peak_tflops * 1e12)) * 1e6
+    t_mem_us = (ideal_total_bytes / hbm_bw) * 1e6
     t_roofline_us = max(t_compute_us, t_mem_us)
     roofline_tflops = (total_flops / (t_roofline_us * 1e-6)) / 1e12
 
-    if ai_problem < 0.85 * ridge_hbm_achievable:
+    if ai_problem < 0.85 * ridge_hbm_peak:
         problem_regime = "memory_bound"
-    elif ai_problem > 1.15 * ridge_hbm_achievable:
+    elif ai_problem > 1.15 * ridge_hbm_peak:
         problem_regime = "compute_bound"
     else:
         problem_regime = "balanced"
 
-    if ai_tile < ridge_hbm_achievable:
+    if ai_tile < ridge_hbm_peak:
         tile_regime = "memory_bound_without_reuse"
     elif ai_tile < ridge_l3:
         tile_regime = "l3_bound_without_reuse"
@@ -129,15 +127,15 @@ def analyze_roofline(
         },
         "ridge_points": {
             "hbm_peak": round(ridge_hbm_peak, 2),
-            "hbm_achievable": round(ridge_hbm_achievable, 2),
+            "hbm_achievable": round(ridge_hbm_peak, 2),
             "l3_mall": round(ridge_l3, 2),
             "l2": round(ridge_l2, 2),
         },
         "hardware_ceilings": {
             "peak_tflops": peak_tflops,
-            "achievable_tflops": round(achievable_tflops, 2),
+            "achievable_tflops": round(peak_tflops, 2),
             "hbm_peak_bw_bytes_per_sec": hbm_bw,
-            "hbm_achievable_bw_bytes_per_sec": achievable_hbm_bw,
+            "hbm_achievable_bw_bytes_per_sec": hbm_bw,
         },
         "padding_efficiency": {
             "m": round(m_pad_eff, 4),

@@ -30,13 +30,15 @@ def analyze_workgroup(
     shared_experts = problem.shared_experts
     active_experts = problem.active_experts
 
+    routed_tile_counts = problem.routed_m_tile_counts(config.block_m)
+    routed_m_tiles_total = sum(routed_tile_counts)
     num_pid_m_routed = cdiv(problem.avg_m_per_routed_expert, config.block_m)
     num_pid_m_shared = cdiv(problem.M, config.block_m) if shared_experts > 0 else 0
     num_pid_n = cdiv(problem.N, config.block_n)
 
     wgs_per_routed_expert = num_pid_m_routed * num_pid_n * config.ksplit
     wgs_per_shared_expert = num_pid_m_shared * num_pid_n * config.ksplit
-    total_m_tiles = active_routed * num_pid_m_routed + shared_experts * num_pid_m_shared
+    total_m_tiles = routed_m_tiles_total + shared_experts * num_pid_m_shared
     total_wgs = total_m_tiles * num_pid_n * config.ksplit
     # Keep num_pid_m as routed M-tiles (equals dense M-tiles when shared_experts == 0)
     num_pid_m = num_pid_m_routed
@@ -62,9 +64,7 @@ def analyze_workgroup(
     num_k_iters = cdiv(k_per_split, config.block_k)
     num_unrolled_k_iters = cdiv(num_k_iters, config.k_unroll)
 
-    hbm_bw = float(hw_spec["mem"]["bandwidth_bytes_per_sec"]) * float(
-        hw_spec["mem"].get("achievable_bw_ratio", 0.80)
-    )
+    hbm_bw = float(hw_spec["mem"]["bandwidth_bytes_per_sec"])
     if config.ksplit > 1:
         routed = problem.total_routed_tokens
         splitk_write_bytes = config.ksplit * routed * problem.N * acc_bytes

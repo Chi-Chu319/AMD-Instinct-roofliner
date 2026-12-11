@@ -47,16 +47,15 @@ def analyze_attention(
     )
 
     clock_ghz = float(spec["clock_ghz"])
-    sustained_eff = float(spec.get("compute", {}).get("achievable_mfma_ratio", 0.85))
     rounds = int(workgroup["cu_mapping"]["dispatch_rounds"])
     avg_kv_iters = float(workgroup["kv_loop"]["avg_kv_iters"])
     causal_imb = float(workgroup["kv_loop"]["causal_imbalance_factor"])
     eff_cyc = float(pipeline["scheduling"]["effective_cycles_per_cu_per_kv_step"])
     split_kv_us = float(workgroup["split_kv"]["estimated_overhead_us"])
 
-    kernel_us = (rounds * avg_kv_iters * eff_cyc * causal_imb) / (clock_ghz * 1e3 * sustained_eff)
+    kernel_us = (rounds * avg_kv_iters * eff_cyc * causal_imb) / (clock_ghz * 1e3)
 
-    hbm_bw = float(roofline["hardware_ceilings"]["hbm_achievable_bw_bytes_per_sec"])
+    hbm_bw = float(roofline["hardware_ceilings"]["hbm_peak_bw_bytes_per_sec"])
     o_write_us = (float(roofline["bytes"]["o_bytes"]) / hbm_bw) * 1e6
     vmem_decomp_us = float(cache["vmem_decomposition"]["total_vmem_time_us"]) + o_write_us
 

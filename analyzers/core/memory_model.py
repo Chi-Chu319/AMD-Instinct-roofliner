@@ -73,26 +73,33 @@ def compute_operand_cache_splits(
     if dup_bytes <= 0.0:
         return 0.0, 0.0, 0.0
 
+    wg_vmem_bytes = compulsory_bytes + dup_bytes
     joint_comp = total_reused_compulsory_bytes if total_reused_compulsory_bytes > 0.0 else compulsory_bytes
     later_round_frac = (total_rounds - 1.0) / total_rounds if total_rounds > 1 else 0.0
 
-    l2_spatial_eff = min(1.0, spatial_l2 * l2_fit)
-    l2_carry_eff = (1.0 - l2_spatial_eff) * l2_carry * l2_round_fit * later_round_frac
+    # `spatial_l2 = 1 - u_xcd / slots` is the hit fraction on TOTAL WG fetches (`compulsory + dup`),
+    # capped at `dup_bytes` (the first fetch is always compulsory).
+    l2_spatial_bytes = min(dup_bytes, wg_vmem_bytes * min(1.0, spatial_l2 * l2_fit))
+    l2_carry_bytes = (dup_bytes - l2_spatial_bytes) * min(1.0, l2_carry * l2_round_fit * later_round_frac)
     if compulsory_bytes > 0.0 and (
         joint_comp <= l2_bytes_per_xcd or (compulsory_bytes + l2_ws_xcd) <= l2_bytes_per_xcd
     ):
-        l2_temporal = 1.0
+        l2_hit_bytes = dup_bytes
     else:
-        l2_temporal = 0.0
-    l2_hit_rate = min(1.0, max(l2_spatial_eff + l2_carry_eff, l2_temporal))
-    l2_hit_bytes = dup_bytes * l2_hit_rate
+        l2_hit_bytes = min(dup_bytes, l2_spatial_bytes + l2_carry_bytes)
 
-    l3_spatial_eff = min(1.0, spatial_l3 * l3_wave_fit)
-    l3_carry_eff = (1.0 - l3_spatial_eff) * l3_carry * l3_round_fit * later_round_frac
-    l3_temporal = 1.0 if (compulsory_bytes > 0.0 and joint_comp <= l3_bytes) else 0.0
-    l3_cond_rate = min(1.0, max(l3_spatial_eff + l3_carry_eff, l3_temporal))
-    l3_hit_bytes = (dup_bytes - l2_hit_bytes) * l3_cond_rate
-    hbm_spill_bytes = dup_bytes - l2_hit_bytes - l3_hit_bytes
+    # `spatial_l3 = 1 - u_chip / sum_u_xcd` is the hit fraction on TOTAL L2 misses (`compulsory + rem_dup`),
+    # capped at `rem_dup = dup_bytes - l2_hit_bytes`.
+    rem_dup = dup_bytes - l2_hit_bytes
+    l2_miss_total = compulsory_bytes + rem_dup
+    l3_spatial_bytes = min(rem_dup, l2_miss_total * min(1.0, spatial_l3 * l3_wave_fit))
+    l3_carry_bytes = (rem_dup - l3_spatial_bytes) * min(1.0, l3_carry * l3_round_fit * later_round_frac)
+    if compulsory_bytes > 0.0 and joint_comp <= l3_bytes:
+        l3_hit_bytes = rem_dup
+    else:
+        l3_hit_bytes = min(rem_dup, l3_spatial_bytes + l3_carry_bytes)
+
+    hbm_spill_bytes = rem_dup - l3_hit_bytes
     return l2_hit_bytes, l3_hit_bytes, hbm_spill_bytes
 
 
@@ -108,7 +115,7 @@ def compute_additive_vmem_time(
     l2_bw = float(cache["l2_bandwidth_bytes_per_sec"])
     l3_bw = float(cache["l3_bandwidth_bytes_per_sec"])
     hbm_peak = float(hw_spec["mem"]["bandwidth_bytes_per_sec"])
-    hbm_bw = hbm_peak * float(hw_spec["mem"].get("achievable_bw_ratio", 0.80))
+    hbm_bw = hbm_peak
     hbm_miss_bw = hbm_peak * float(hw_spec["mem"].get("miss_bw_ratio", 0.625))
 
     l2_lat = float(cache["l2_latency_cycles"])

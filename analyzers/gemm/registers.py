@@ -47,10 +47,15 @@ def analyze_registers(
     # - When an operand BYPASSES LDS (e.g., B in lds_mode='a_only' or 'none'), its multi-stage
     #   prefetch queue (`num_stages`) lives directly in VGPRs!
     a_lds, b_lds, _ = config.resolve_lds_operands()
-    # Only double-buffer MFMA K-slices when wave_k contains > 1 MFMA K-step
+    # Only double-buffer MFMA K-slices when wave_k contains > 1 MFMA K-step.
+    # Under CDNA4 native mixed f8f6f4 (e.g. fp8 x mxfp4), compact operands stay packed in VGPRs!
     reg_bufs = 2 if (config.k_unroll >= 2 and wave_k > mfma["k"]) else 1
-    a_reg_bytes = max(a_bytes, mfma_bytes)
-    b_reg_bytes = max(b_bytes, mfma_bytes)
+    if dt.get("native_mixed_mfma", False):
+        a_reg_bytes = a_bytes
+        b_reg_bytes = b_bytes
+    else:
+        a_reg_bytes = max(a_bytes, mfma_bytes)
+        b_reg_bytes = max(b_bytes, mfma_bytes)
 
     if a_lds:
         a_vgprs = cdiv(wave_m * mfma["k"] * a_reg_bytes, bytes_per_reg) * reg_bufs
