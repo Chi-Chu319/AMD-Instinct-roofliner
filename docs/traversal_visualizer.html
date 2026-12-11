@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AMD-Instinct-roofliner — Interactive (W, C) Traversal &amp; Cache Reuse Visualizer</title>
+<style>
+  :root {
+    --bg: #f8fafc; --surface: #ffffff; --tint: #f1f5f9; --border: #e2e8f0;
+    --text: #0f172a; --muted: #475569;
+    --red: #d91b24; --red-dark: #991b1b; --red-soft: #fef2f2; --red-border: #fecaca;
+    --green: #059669; --blue: #0284c7; --amber: #d97706; --violet: #7c3aed;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    background: radial-gradient(850px 400px at 90% -5%, rgba(217,27,36,0.06), transparent 60%), var(--bg);
+    color: var(--text); line-height: 1.45;
+  }
+  header {
+    background: rgba(255,255,255,0.95); border-bottom: 1px solid var(--border);
+    padding: 14px 24px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    position: sticky; top: 0; z-index: 40; backdrop-filter: blur(8px);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 15px; }
+  .dot { width: 11px; height: 11px; border-radius: 3px; background: var(--red); }
+  .pill { font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: var(--red-soft); color: var(--red); border: 1px solid var(--red-border); }
+  main { max-width: 1280px; margin: 0 auto; padding: 22px 20px 56px; display: grid; gap: 18px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px; box-shadow: 0 3px 14px rgba(15,23,42,0.05); }
+  .card-title { font-size: 14.5px; font-weight: 800; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  .presets { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 14px; }
+  .btn {
+    cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+    padding: 7px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 700; transition: all .15s;
+  }
+  .btn:hover { border-color: var(--red); color: var(--red); }
+  .btn.active { background: var(--red); border-color: var(--red); color: #fff; box-shadow: 0 2px 8px rgba(217,27,36,0.22); }
+  .btn.play { background: #0f172a; border-color: #0f172a; color: #fff; }
+  .btn.play:hover { background: var(--red); border-color: var(--red); color: #fff; }
+  .ctrl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; }
+  .ctrl { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+  .ctrl label { display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+  .ctrl label b { color: var(--red); font-size: 13px; }
+  .ctrl input[type="range"] { width: 100%; accent-color: var(--red); cursor: pointer; }
+  .ctrl select { width: 100%; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--border); background: #fff; font-weight: 700; font-size: 12.5px; color: var(--text); }
+  .workspace { display: grid; grid-template-columns: minmax(420px, 1.45fr) minmax(320px, 1fr); gap: 18px; align-items: start; }
+  @media (max-width: 960px) { .workspace { grid-template-columns: 1fr; } }
+  .canvas-wrap { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 14px; overflow: auto; }
+  .xcd-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; align-items: center; }
+  .xcd-chip {
+    cursor: pointer; font-size: 11.5px; font-weight: 800; padding: 4px 10px; border-radius: 999px;
+    border: 1.5px solid var(--border); background: #fff; color: var(--text); display: inline-flex; align-items: center; gap: 6px;
+  }
+  .xcd-chip.active { box-shadow: 0 0 0 2px #0f172a; }
+  .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+  .kpi { background: var(--bg); border: 1px solid var(--border); border-top: 3px solid var(--red); border-radius: 10px; padding: 10px 12px; }
+  .kpi .v { font-size: 21px; font-weight: 850; color: var(--text); }
+  .kpi .l { font-size: 11px; color: var(--muted); }
+  .bar-row { display: grid; grid-template-columns: 96px 1fr 52px; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; }
+  .bar-track { height: 20px; background: var(--tint); border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 6px; transition: width .2s ease; display: flex; align-items: center; padding-left: 6px; font-size: 10.5px; font-weight: 800; color: #fff; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+  th, td { padding: 6px 8px; text-align: right; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+  td:first-child, th:first-child { text-align: left; }
+  tr.xrow { cursor: pointer; }
+  tr.xrow:hover { background: var(--red-soft); }
+  tr.xrow.sel { background: var(--red-soft); font-weight: 700; }
+  .formula-box { background: var(--red-soft); border: 1px solid var(--red-border); border-radius: 10px; padding: 10px 12px; font-size: 12px; color: #334155; margin-top: 12px; }
+  code { background: #fff; color: var(--red-dark); padding: 1px 5px; border-radius: 4px; font-weight: 700; font-size: 11.5px; border: 1px solid var(--red-border); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span> AMD-Instinct-roofliner &mdash; Interactive (W, C) Traversal &amp; Cache Reuse Visualizer</div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <span class="pill">Unified First-Principles Model (Zero Magic Constants)</span>
+    <a href="index.html" class="btn" style="text-decoration:none">&larr; Back to Overview</a>
+  </div>
+</header>
+
+<main>
+  <!-- Controls Card -->
+  <div class="card">
+    <div class="card-title">
+      <span>1. Choose Traversal Preset or Tune <code>(W, C)</code> Directly</span>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="btn play" id="btn-play">&#9654; Play Order</button>
+        <button class="btn" id="btn-reset">Reset Step</button>
+      </div>
+    </div>
+    <div class="presets" id="preset-bar">
+      <button class="btn" data-p="row_major">row_major (W=1, C=1)</button>
+      <button class="btn" data-p="col_major">col_major (W=M, C=1)</button>
+      <button class="btn" data-p="swizzle_m">swizzle_m (W=8, C=1 — 8-XCD Bug!)</button>
+      <button class="btn active" data-p="hk_opt">HipKittens Optimal (W=8, C=32)</button>
+      <button class="btn" data-p="small_c">Small C (W=8, C=4 — Fragmented)</button>
+      <button class="btn" data-p="huge_c">Huge C (W=8, C=128 — LLC Drop)</button>
+      <button class="btn" data-p="non_div">Non-Divisible N=29 (row_major Alias)</button>
+    </div>
+    <div class="ctrl-grid">
+      <div class="ctrl">
+        <label>GPU Architecture</label>
+        <select id="sel-sku">
+          <option value="mi355x" selected>MI355X (8 XCDs &times; 32 CUs)</option>
+          <option value="mi300x">MI300X (8 XCDs &times; 38 CUs)</option>
+          <option value="mi308x">MI308X (4 XCDs &times; 20 CUs)</option>
+        </select>
+      </div>
+      <div class="ctrl">
+        <label>Grid Rows (<code>M_tiles</code>) <b id="v-m">32</b></label>
+        <input type="range" id="in-m" min="8" max="48" value="32" />
+      </div>
+      <div class="ctrl">
+        <label>Grid Cols (<code>N_tiles</code>) <b id="v-n">32</b></label>
+        <input type="range" id="in-n" min="8" max="64" value="32" />
+      </div>
+      <div class="ctrl">
+        <label>Window Height (<code>W</code>) <b id="v-w">8</b></label>
+        <input type="range" id="in-w" min="1" max="48" value="8" />
+      </div>
+      <div class="ctrl">
+        <label>Chunk Size (<code>C</code>) <b id="v-c">32</b></label>
+        <input type="range" id="in-c" min="1" max="256" value="32" />
+      </div>
+      <div class="ctrl">
+        <label>Dispatch Wave (<code>Round</code>) <b id="v-r">0</b></label>
+        <input type="range" id="in-r" min="0" max="3" value="0" />
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <div class="workspace">
+    <!-- Left: 2D Matrix + A/B Margins -->
+    <div class="card">
+      <div class="card-title">
+        <span>2. Output Grid (<code>M &times; N</code> Tiles) with Touched <code>A</code> Rows &amp; <code>B</code> Cols</span>
+        <span style="font-size:11.5px;color:var(--muted)" id="grid-subtitle">Wave 0: 256 active WGs across 8 XCDs</span>
+      </div>
+      <div class="xcd-pills" id="xcd-filter"></div>
+      <div class="canvas-wrap">
+        <canvas id="grid-canvas" width="760" height="620" style="display:block;margin:0 auto;max-width:100%"></canvas>
+      </div>
+      <div class="formula-box" id="order-formula">
+        <b>Exact HipKittens Mapping:</b> <code>s = ((slot // C) * num_xcds + xcd) * C + (slot % C)</code> &rarr; <code>W</code>-tall vertical band walk. Click any <b>XCD chip</b> above (or table row on the right) to isolate its touched <b>A rows</b> (left margin) and <b>B columns</b> (top margin).
+      </div>
+    </div>
+
+    <!-- Right: Exact Cache Reuse Analytics -->
+    <div class="card">
+      <div class="card-title">3. Exact Spatial L2 &amp; Cross-XCD L3 Reuse <span class="pill" id="mode-tag">W=8, C=32</span></div>
+      <div class="kpi-grid">
+        <div class="kpi"><div class="v" id="k-l2" style="color:var(--green)">81.3%</div><div class="l">Avg Per-XCD L2 Reuse</div></div>
+        <div class="kpi"><div class="v" id="k-l3" style="color:var(--blue)">58.3%</div><div class="l">Cross-XCD L3 Reuse (L2 misses)</div></div>
+        <div class="kpi"><div class="v" id="k-ws">12.0</div><div class="l">Avg Unique Tiles / XCD (U_A + U_B)</div></div>
+        <div class="kpi"><div class="v" id="k-chip">8 + 32</div><div class="l">Chip-Wide Unique (U_A + U_B)</div></div>
+      </div>
+
+      <div style="font-size:12px;font-weight:800;margin-bottom:8px;color:var(--text)">Reuse Breakdown (Exact Set Counting)</div>
+      <div id="reuse-bars"></div>
+
+      <div style="font-size:12px;font-weight:800;margin:14px 0 4px;color:var(--text)">Per-XCD Active Wave Breakdown <span style="font-weight:500;color:var(--muted)">(click row to isolate)</span></div>
+      <table>
+        <thead><tr><th>XCD</th><th>WGs</th><th>U_A</th><th>U_B</th><th>L2 A%</th><th>L2 B%</th></tr></thead>
+        <tbody id="xcd-tbody"></tbody>
+      </table>
+      <div class="formula-box" id="insight-box"></div>
+    </div>
+  </div>
+</main>
+<script>
+const SKUS = {
+  mi355x: { name: "MI355X", xcds: 8, cusPerXcd: 32 },
+  mi300x: { name: "MI300X", xcds: 8, cusPerXcd: 38 },
+  mi308x: { name: "MI308X", xcds: 4, cusPerXcd: 20 }
+};
+const XCD_COLORS = ["#d91b24","#0284c7","#059669","#d97706","#7c3aed","#db2777","#0891b2","#4f46e5"];
+
+let state = { sku: "mi355x", m: 32, n: 32, w: 8, c: 32, round: 0, focusXcd: -1, animStep: -1, timer: null };
+
+function sToMN(s, nm, nn, w) {
+  const bandW = w * nn;
+  const band = Math.floor(s / bandW);
+  const inBand = s % bandW;
+  const m0 = band * w;
+  const bh = Math.min(w, nm - m0);
+  return [m0 + (inBand % bh), Math.floor(inBand / bh)];
+}
+
+function simulateWave(nm, nn, w, c, nx, slots, roundIdx) {
+  const total = nm * nn;
+  const effW = Math.max(1, Math.min(w, nm));
+  const effC = Math.max(1, c);
+  const perXcd = [];
+  const allM = new Set(), allN = new Set();
+  const tileOwner = new Map(); // "m,n" -> { xcd, slot, s }
+  const priorTiles = new Set();
+
+  // Mark earlier rounds for visual context
+  const prevSlots = roundIdx * slots;
+  for (let x = 0; x < nx; x++) {
+    for (let k = 0; k < prevSlots; k++) {
+      const s = (Math.floor(k / effC) * nx + x) * effC + (k % effC);
+      if (s >= total) break;
+      const [m, n] = sToMN(s, nm, nn, effW);
+      priorTiles.add(`${m},${n}`);
+    }
+  }
+
+  let sumUm = 0, sumUn = 0, sumWgs = 0;
+  for (let x = 0; x < nx; x++) {
+    const ms = new Set(), ns = new Set(), list = [];
+    for (let localSlot = 0; localSlot < slots; localSlot++) {
+      const gSlot = roundIdx * slots + localSlot;
+      const s = (Math.floor(gSlot / effC) * nx + x) * effC + (gSlot % effC);
+      if (s >= total) break;
+      const [m, n] = sToMN(s, nm, nn, effW);
+      ms.add(m); ns.add(n);
+      list.push({ m, n, slot: localSlot, s });
+      tileOwner.set(`${m},${n}`, { xcd: x, slot: localSlot, s });
+    }
+    const cnt = list.length;
+    if (cnt > 0) {
+      ms.forEach(v => allM.add(v)); ns.forEach(v => allN.add(v));
+      sumUm += ms.size; sumUn += ns.size; sumWgs += cnt;
+    }
+    perXcd.push({
+      xcd: x, wgs: cnt, ms, ns, list,
+      l2a: cnt ? 1 - ms.size / cnt : 0,
+      l2b: cnt ? 1 - ns.size / cnt : 0
+    });
+  }
+  const activeXcds = perXcd.filter(p => p.wgs > 0).length || 1;
+  return {
+    perXcd, allM, allN, tileOwner, priorTiles, effW, effC, sumWgs,
+    avgUm: sumUm / activeXcds, avgUn: sumUn / activeXcds,
+    l2a: sumWgs ? 1 - sumUm / sumWgs : 0,
+    l2b: sumWgs ? 1 - sumUn / sumWgs : 0,
+    l2avg: sumWgs ? 1 - (sumUm + sumUn) / (2 * sumWgs) : 0,
+    l3a: sumUm ? 1 - allM.size / sumUm : 0,
+    l3b: sumUn ? 1 - allN.size / sumUn : 0,
+    l3avg: (sumUm + sumUn) ? 1 - (allM.size + allN.size) / (sumUm + sumUn) : 0
+  };
+}
+function drawGrid(sim, sku) {
+  const canvas = document.getElementById("grid-canvas");
+  const ctx = canvas.getContext("2d");
+  const { m: nm, n: nn, focusXcd, animStep } = state;
+  const padL = 56, padT = 56, padR = 14, padB = 14;
+  const maxW = 740 - padL - padR, maxH = 590 - padT - padB;
+  const cell = Math.max(9, Math.min(26, Math.floor(Math.min(maxW / nn, maxH / nm))));
+  const cw = padL + nn * cell + padR, ch = padT + nm * cell + padB;
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+  ctx.clearRect(0, 0, cw, ch);
+
+  const aTouched = new Set(), bTouched = new Set();
+  const limitSlot = animStep >= 0 ? animStep : sku.cusPerXcd;
+  sim.perXcd.forEach(px => {
+    if (focusXcd !== -1 && px.xcd !== focusXcd) return;
+    px.list.forEach(item => {
+      if (item.slot <= limitSlot) { aTouched.add(item.m); bTouched.add(item.n); }
+    });
+  });
+
+  // Top label & B column strip
+  ctx.fillStyle = "#475569"; ctx.font = "700 11px sans-serif";
+  ctx.fillText(`B cols (U_B=${bTouched.size})`, padL, 14);
+  for (let c = 0; c < nn; c++) {
+    const x = padL + c * cell;
+    ctx.fillStyle = bTouched.has(c) ? (focusXcd === -1 ? "#d91b24" : XCD_COLORS[focusXcd % 8]) : "#e2e8f0";
+    ctx.fillRect(x + 1, 22, cell - 2, 20);
+  }
+
+  // Left label & A row strip
+  ctx.save(); ctx.translate(14, padT + (nm * cell) / 2); ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = "center"; ctx.fillStyle = "#475569";
+  ctx.fillText(`A rows (U_A=${aTouched.size})`, 0, 0); ctx.restore();
+  for (let r = 0; r < nm; r++) {
+    const y = padT + r * cell;
+    ctx.fillStyle = aTouched.has(r) ? (focusXcd === -1 ? "#d91b24" : XCD_COLORS[focusXcd % 8]) : "#e2e8f0";
+    ctx.fillRect(22, y + 1, 20, cell - 2);
+  }
+
+  // Output grid cells
+  for (let r = 0; r < nm; r++) {
+    for (let c = 0; c < nn; c++) {
+      const x = padL + c * cell, y = padT + r * cell;
+      const key = `${r},${c}`;
+      const own = sim.tileOwner.get(key);
+      let fill = "#f8fafc", alpha = 1.0, txt = "";
+      if (own && own.slot <= limitSlot) {
+        fill = XCD_COLORS[own.xcd % 8];
+        if (focusXcd !== -1 && own.xcd !== focusXcd) alpha = 0.14;
+        if (cell >= 16 && (focusXcd === -1 || own.xcd === focusXcd)) txt = String(own.slot);
+      } else if (sim.priorTiles.has(key)) {
+        fill = "#e2e8f0";
+      }
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = fill;
+      ctx.fillRect(x + 0.8, y + 0.8, cell - 1.6, cell - 1.6);
+      ctx.globalAlpha = 1.0;
+      ctx.strokeStyle = "#e2e8f0"; ctx.lineWidth = 0.6;
+      ctx.strokeRect(x + 0.5, y + 0.5, cell - 1, cell - 1);
+      if (txt) {
+        ctx.fillStyle = "#ffffff"; ctx.font = `700 ${Math.max(8, Math.floor(cell * 0.44))}px sans-serif`;
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText(txt, x + cell / 2, y + cell / 2 + 0.5);
+      }
+    }
+  }
+
+  // W-band horizontal dividers
+  ctx.strokeStyle = "rgba(15,23,42,0.28)"; ctx.lineWidth = 1.2; ctx.setLineDash([4, 3]);
+  for (let r = sim.effW; r < nm; r += sim.effW) {
+    const y = padT + r * cell;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + nn * cell, y); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // If isolating 1 XCD, draw traversal path connecting its slots in order
+  if (focusXcd !== -1 && sim.perXcd[focusXcd]) {
+    const pts = sim.perXcd[focusXcd].list.filter(p => p.slot <= limitSlot);
+    if (pts.length > 1) {
+      ctx.strokeStyle = "#0f172a"; ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      pts.forEach((p, idx) => {
+        const cx = padL + p.n * cell + cell / 2, cy = padT + p.m * cell + cell / 2;
+        if (idx === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
+      });
+      ctx.stroke();
+    }
+  }
+}
+function updateUI() {
+  const sku = SKUS[state.sku];
+  const total = state.m * state.n;
+  const maxRound = Math.max(0, Math.ceil(total / (sku.xcds * sku.cusPerXcd)) - 1);
+  const rInput = document.getElementById("in-r");
+  rInput.max = maxRound;
+  if (state.round > maxRound) { state.round = maxRound; rInput.value = maxRound; }
+  document.getElementById("v-m").textContent = state.m;
+  document.getElementById("v-n").textContent = state.n;
+  document.getElementById("v-w").textContent = state.w;
+  document.getElementById("v-c").textContent = state.c;
+  document.getElementById("v-r").textContent = `${state.round} / ${maxRound}`;
+
+  const sim = simulateWave(state.m, state.n, state.w, state.c, sku.xcds, sku.cusPerXcd, state.round);
+  document.getElementById("mode-tag").textContent = `W=${sim.effW}, C=${sim.effC}`;
+  document.getElementById("grid-subtitle").textContent = `Wave ${state.round}: ${sim.sumWgs} active WGs across ${sku.xcds} XCDs (${sku.name})`;
+  document.getElementById("k-l2").textContent = `${(sim.l2avg * 100).toFixed(1)}%`;
+  document.getElementById("k-l2").style.color = sim.l2avg >= 0.72 ? "var(--green)" : (sim.l2avg >= 0.50 ? "var(--amber)" : "var(--red)");
+  document.getElementById("k-l3").textContent = `${(sim.l3avg * 100).toFixed(1)}%`;
+  document.getElementById("k-ws").textContent = (sim.avgUm + sim.avgUn).toFixed(1);
+  document.getElementById("k-chip").textContent = `${sim.allM.size} + ${sim.allN.size}`;
+
+  const bars = [
+    { lbl: "L2 Reuse (A)", v: sim.l2a * 100, c: "#0284c7" },
+    { lbl: "L2 Reuse (B)", v: sim.l2b * 100, c: "#059669" },
+    { lbl: "L3 Reuse (A)", v: sim.l3a * 100, c: "#7c3aed" },
+    { lbl: "L3 Reuse (B)", v: sim.l3b * 100, c: "#d97706" }
+  ];
+  document.getElementById("reuse-bars").innerHTML = bars.map(b => `
+    <div class="bar-row">
+      <strong style="color:${b.c}">${b.lbl}</strong>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.max(b.v, 3)}%;background:${b.c}">${b.v >= 12 ? b.v.toFixed(1) + "%" : ""}</div></div>
+      <span style="text-align:right;font-weight:700">${b.v.toFixed(1)}%</span>
+    </div>`).join("");
+
+  let chips = `<span class="xcd-chip${state.focusXcd === -1 ? " active" : ""}" onclick="setFocus(-1)">All ${sku.xcds} XCDs</span>`;
+  for (let x = 0; x < sku.xcds; x++) {
+    chips += `<span class="xcd-chip${state.focusXcd === x ? " active" : ""}" onclick="setFocus(${x})"><i class="sw" style="background:${XCD_COLORS[x % 8]}"></i>XCD${x}</span>`;
+  }
+  document.getElementById("xcd-filter").innerHTML = chips;
+
+  document.getElementById("xcd-tbody").innerHTML = sim.perXcd.map(p => `
+    <tr class="xrow${state.focusXcd === p.xcd ? " sel" : ""}" onclick="setFocus(${state.focusXcd === p.xcd ? -1 : p.xcd})">
+      <td><i class="sw" style="background:${XCD_COLORS[p.xcd % 8]};margin-right:6px"></i>XCD ${p.xcd}</td>
+      <td>${p.wgs}</td><td>${p.ms.size}</td><td>${p.ns.size}</td>
+      <td>${(p.l2a * 100).toFixed(1)}%</td><td>${(p.l2b * 100).toFixed(1)}%</td>
+    </tr>`).join("");
+
+  let note = `With <code>W=${sim.effW}, C=${sim.effC}</code> on ${sku.name}, each XCD averages <b>${sim.avgUm.toFixed(1)}</b> unique A rows and <b>${sim.avgUn.toFixed(1)}</b> unique B cols (${(sim.avgUm + sim.avgUn).toFixed(1)} total tiles vs ${sku.cusPerXcd * 2} raw reads).`;
+  if (sim.l2b < 0.15 && state.m >= 8) note += ` <b style="color:var(--red)">Warning: B L2 reuse collapsed (${(sim.l2b*100).toFixed(0)}%)!</b> Increase <code>C</code> to give each XCD a contiguous 2D patch.`;
+  else if (sim.l3a < 0.25 && state.c > sku.cusPerXcd) note += ` <b style="color:var(--amber)">LLC Warning:</b> Large <code>C=${sim.effC}</code> spreads XCDs across disjoint row bands, dropping cross-XCD L3 A reuse to <b>${(sim.l3a*100).toFixed(0)}%</b>.`;
+  else if (sim.l2avg >= 0.72 && sim.l3a >= 0.60) note += ` <b style="color:var(--green)">Sweet spot!</b> Compact per-XCD L2 patches AND high cross-XCD L3 sharing.`;
+  document.getElementById("insight-box").innerHTML = note;
+  drawGrid(sim, sku);
+}
+
+function setFocus(x) { state.focusXcd = x; updateUI(); }
+function stopAnim() { if (state.timer) { clearInterval(state.timer); state.timer = null; document.getElementById("btn-play").innerHTML = "&#9654; Play Order"; } }
+
+document.getElementById("btn-play").onclick = () => {
+  if (state.timer) { stopAnim(); return; }
+  const maxSlot = SKUS[state.sku].cusPerXcd - 1;
+  state.animStep = 0;
+  document.getElementById("btn-play").innerHTML = "&#9646;&#9646; Pause";
+  updateUI();
+  state.timer = setInterval(() => {
+    state.animStep++;
+    if (state.animStep > maxSlot) { stopAnim(); state.animStep = -1; }
+    updateUI();
+  }, 110);
+};
+document.getElementById("btn-reset").onclick = () => { stopAnim(); state.animStep = -1; updateUI(); };
+
+const PRESET_MAP = {
+  row_major: { m: 32, n: 32, w: 1, c: 1 },
+  col_major: { m: 32, n: 32, w: 32, c: 1 },
+  swizzle_m: { m: 32, n: 32, w: 8, c: 1 },
+  hk_opt:    { m: 32, n: 32, w: 8, c: 32 },
+  small_c:   { m: 32, n: 32, w: 8, c: 4 },
+  huge_c:    { m: 32, n: 32, w: 8, c: 128 },
+  non_div:   { m: 32, n: 29, w: 1, c: 1 }
+};
+document.querySelectorAll("#preset-bar .btn").forEach(b => b.onclick = () => {
+  stopAnim(); state.animStep = -1; state.round = 0;
+  document.querySelectorAll("#preset-bar .btn").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  const p = PRESET_MAP[b.dataset.p];
+  state.m = p.m; state.n = p.n; state.w = p.w; state.c = p.c;
+  ["m","n","w","c","r"].forEach(k => document.getElementById("in-" + k).value = state[k === "r" ? "round" : k]);
+  updateUI();
+});
+["m","n","w","c","r"].forEach(k => document.getElementById("in-" + k).oninput = e => {
+  stopAnim(); state.animStep = -1;
+  state[k === "r" ? "round" : k] = parseInt(e.target.value, 10);
+  document.querySelectorAll("#preset-bar .btn").forEach(x => x.classList.remove("active"));
+  updateUI();
+});
+document.getElementById("sel-sku").onchange = e => { stopAnim(); state.animStep = -1; state.sku = e.target.value; state.focusXcd = -1; updateUI(); };
+updateUI();
+</script>
+</body>
+</html>

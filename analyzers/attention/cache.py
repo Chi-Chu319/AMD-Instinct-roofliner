@@ -6,9 +6,10 @@ from typing import Any, Dict, List, Optional
 
 from analyzers.attention.roofline import resolve_gqa_pack_heads
 from analyzers.attention.types import AttentionKernelConfig, AttentionProblemSpec
-from analyzers.core.memory_model import compute_additive_vmem_time
+from analyzers.core.dispatch_sim import simulate_attention_dispatch
+from analyzers.core.memory_model import compute_additive_vmem_time, compute_operand_cache_splits
 from specs.loader import resolve_attention_dtypes
-from utils import cdiv, clamp
+from utils import cdiv
 
 
 def analyze_attention_cache(
@@ -53,47 +54,98 @@ def analyze_attention_cache(
     k_dup = max(0.0, k_wg_vmem - k_comp)
     v_dup = max(0.0, v_wg_vmem - v_comp)
 
-    # XCD locality for KV heads:
-    # Under 'xcd_head_balanced', Q-blocks of the same KV head stay on the same XCD when B*Hkv >= num_xcds;
-    # when B*Hkv < num_xcds, symmetric_q_fold shares each KV head across XCDs (loc=0.75) for 1.00x balance.
-    if num_xcds == 1:
-        xcd_kv_loc = 1.0
-    elif config.causal_schedule == "xcd_head_balanced":
-        xcd_kv_loc = 1.0 if total_kv_heads >= num_xcds else 0.75
-    elif config.causal_schedule == "zig_zag":
-        xcd_kv_loc = 0.65
-    else:  # "naive"
-        xcd_kv_loc = 0.45
+    # Simulate 2 consecutive Attention dispatch rounds via shared core simulator (zero static constants)
+    slots_per_xcd = max(1, cus_per_xcd * config.wgs_per_cu)
+    total_rounds = cdiv(total_wgs, max(1, num_xcds * slots_per_xcd))
+    sim = simulate_attention_dispatch(
+        total_kv_heads=total_kv_heads,
+        q_groups_per_kv=q_groups_per_kv,
+        num_q_blocks=num_q_blocks,
+        split_kv=config.split_kv,
+        schedule=config.causal_schedule,
+        num_xcds=num_xcds,
+        slots_per_xcd=slots_per_xcd,
+    )
+    xcd_kv_loc = sim["xcd_kv_locality"]
+    heads_concurrent_xcd = sim["avg_kv_heads_per_xcd"]
+    q_blocks_same_head_xcd = min(kv_reuse_wgs, sim["q_blocks_per_kv_on_xcd"])
 
-    wgs_xcd_active = min(cus_per_xcd * config.wgs_per_cu, max(1, cdiv(total_wgs, num_xcds)))
-    heads_concurrent_xcd = max(1, cdiv(wgs_xcd_active, max(1, wgs_per_kv)))
-    q_blocks_same_head_xcd = min(kv_reuse_wgs, wgs_xcd_active)
-
-    # Active KV working set in 1 XCD's L2 (1 KV tile * num_stages per concurrent head)
+    # Active KV working set in 1 XCD's L2 and chip-wide L3
     kv_tile_bytes = config.block_n * problem.head_dim * (k_b + v_b)
     l2_ws_xcd = kv_tile_bytes * max(1, config.num_stages) * heads_concurrent_xcd
     l2_fit = min(1.0, l2_xcd / l2_ws_xcd) if l2_ws_xcd > 0 else 1.0
+    chip_kv_win = kv_tile_bytes * max(1, config.num_stages) * sim["u_kv_chip"]
+    l3_wave_fit = min(1.0, l3_bytes / chip_kv_win) if chip_kv_win > 0 else 1.0
+    kv_per_split = cdiv(problem.seqlen_kv, max(1, config.split_kv))
+    full_kv_head_bytes = kv_per_split * problem.head_dim * (k_b + v_b)
+    l2_round_fit = min(1.0, l2_xcd / (full_kv_head_bytes * heads_concurrent_xcd)) if full_kv_head_bytes > 0 else 1.0
+    l3_round_fit = min(1.0, l3_bytes / (full_kv_head_bytes * sim["u_kv_chip"])) if full_kv_head_bytes > 0 else 1.0
 
-    # Pool Q: tiny compared to KV, hits L2/L3 heavily when split_kv > 1
-    q_l2_hit = clamp((1.0 - 1.0 / max(1, config.split_kv)) * l2_fit * xcd_kv_loc, 0.0, 0.95) if q_dup > 0 else 0.0
-    q_l3_cond = clamp(min(1.0, l3_bytes / max(1.0, q_comp)) * 0.95, 0.0, 0.95) if q_dup > 0 else 0.0
-    q_l2 = q_dup * q_l2_hit
-    q_l3 = (q_dup - q_l2) * q_l3_cond
-    q_spill = q_dup - q_l2 - q_l3
+    # Combined compulsory bytes of all concurrently reused operands (competing jointly for L2/L3 capacity)
+    joint_reused_comp = (
+        (q_comp if q_dup > 0.0 else 0.0)
+        + (k_comp if k_dup > 0.0 else 0.0)
+        + (v_comp if v_dup > 0.0 else 0.0)
+    )
 
-    # Pools K and V: reuse across q_blocks_same_head_xcd on the same XCD, plus L3/MALL fit
-    kv_comp = k_comp + v_comp
-    kv_l2_hit = clamp((1.0 - 1.0 / max(1.0, q_blocks_same_head_xcd)) * l2_fit * xcd_kv_loc, 0.0, 0.92)
-    kv_l3_fit = min(1.0, l3_bytes / kv_comp) if kv_comp > 0 else 1.0
-    kv_l3_cond = clamp(max(kv_l3_fit * 0.92, 0.60 * xcd_kv_loc), 0.0, 0.92)
+    # Pool Q (duplicated only when split_kv > 1): shared across split_kv peers on same XCD vs across XCDs
+    xcds_per_head = max(1, round(1.0 / max(1e-9, xcd_kv_loc)))
+    q_peers_on_xcd = max(1, min(slots_per_xcd, cdiv(config.split_kv, xcds_per_head)))
+    q_spatial_l2 = (1.0 - 1.0 / q_peers_on_xcd) if config.split_kv > 1 else 0.0
+    q_spatial_l3 = (1.0 - 1.0 / min(config.split_kv, xcds_per_head)) if config.split_kv > 1 else 0.0
+    q_l2, q_l3, q_spill = compute_operand_cache_splits(
+        dup_bytes=q_dup,
+        compulsory_bytes=q_comp,
+        spatial_l2=q_spatial_l2,
+        l2_carry=0.0,
+        spatial_l3=q_spatial_l3,
+        l3_carry=0.0,
+        l2_fit=l2_fit,
+        l3_wave_fit=l3_wave_fit,
+        l2_bytes_per_xcd=l2_xcd,
+        l3_bytes=l3_bytes,
+        total_rounds=total_rounds,
+        total_reused_compulsory_bytes=joint_reused_comp,
+        l2_ws_xcd=l2_ws_xcd,
+    )
 
-    k_l2 = k_dup * kv_l2_hit if k_dup > 0 else 0.0
-    k_l3 = (k_dup - k_l2) * kv_l3_cond if k_dup > 0 else 0.0
-    k_spill = k_dup - k_l2 - k_l3
-
-    v_l2 = v_dup * kv_l2_hit if v_dup > 0 else 0.0
-    v_l3 = (v_dup - v_l2) * kv_l3_cond if v_dup > 0 else 0.0
-    v_spill = v_dup - v_l2 - v_l3
+    # Pools K and V: `spatial_l2_kv` & `l2_carry_kv` already count exact per-XCD hits/misses (no xcd_kv_loc double-penalty!)
+    kv_spatial_l2 = sim["spatial_l2_kv"]
+    kv_spatial_l3 = sim["spatial_l3_kv"]
+    k_l2, k_l3, k_spill = compute_operand_cache_splits(
+        dup_bytes=k_dup,
+        compulsory_bytes=k_comp,
+        spatial_l2=kv_spatial_l2,
+        l2_carry=sim["l2_carry_kv"],
+        spatial_l3=kv_spatial_l3,
+        l3_carry=sim["l3_carry_kv"],
+        l2_fit=l2_fit,
+        l3_wave_fit=l3_wave_fit,
+        l2_bytes_per_xcd=l2_xcd,
+        l3_bytes=l3_bytes,
+        total_rounds=total_rounds,
+        l2_round_fit=l2_round_fit,
+        l3_round_fit=l3_round_fit,
+        total_reused_compulsory_bytes=joint_reused_comp,
+        l2_ws_xcd=l2_ws_xcd,
+    )
+    v_l2, v_l3, v_spill = compute_operand_cache_splits(
+        dup_bytes=v_dup,
+        compulsory_bytes=v_comp,
+        spatial_l2=kv_spatial_l2,
+        l2_carry=sim["l2_carry_kv"],
+        spatial_l3=kv_spatial_l3,
+        l3_carry=sim["l3_carry_kv"],
+        l2_fit=l2_fit,
+        l3_wave_fit=l3_wave_fit,
+        l2_bytes_per_xcd=l2_xcd,
+        l3_bytes=l3_bytes,
+        total_rounds=total_rounds,
+        l2_round_fit=l2_round_fit,
+        l3_round_fit=l3_round_fit,
+        total_reused_compulsory_bytes=joint_reused_comp,
+        l2_ws_xcd=l2_ws_xcd,
+    )
 
     mem_stats = compute_additive_vmem_time(
         compulsory_hbm_bytes=q_comp + k_comp + v_comp,

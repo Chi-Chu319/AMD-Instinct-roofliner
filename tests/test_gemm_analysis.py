@@ -84,12 +84,25 @@ class TestAnalysisEngine(unittest.TestCase):
         self.assertFalse(rep["lds"]["feasible"])
 
     def test_xcd_chunked_beats_row_major_l2_hit(self) -> None:
-        prob = ProblemSpec(M=8192, N=8192, K=8192, dtype="bf16")
-        cfg_xcd = KernelConfig(block_m=128, block_n=128, block_k=64, waves_m=2, waves_n=2, pid_traversal="xcd_chunked", group_size_m=8)
+        # 1. Wide 16384^3 grid (128x128 tiles): row_major degenerates to a skinny strip and
+        #    swizzle_m (W=8, C=1) aliases every XCD to 1 row -> xcd_chunked beats both!
+        prob = ProblemSpec(M=16384, N=16384, K=8192, dtype="bf16")
+        cfg_xcd = KernelConfig(block_m=128, block_n=128, block_k=64, waves_m=2, waves_n=2, pid_traversal="xcd_chunked", group_size_m=8, chunk_size=32)
         cfg_row = KernelConfig(block_m=128, block_n=128, block_k=64, waves_m=2, waves_n=2, pid_traversal="row_major", group_size_m=1)
+        cfg_swz = KernelConfig(block_m=128, block_n=128, block_k=64, waves_m=2, waves_n=2, pid_traversal="swizzle_m", group_size_m=8)
+        r_xcd = analyze(prob, cfg_xcd, arch="gfx942")["cache"]["l2"]["hit_rate"]
+        r_row = analyze(prob, cfg_row, arch="gfx942")["cache"]["l2"]["hit_rate"]
+        r_swz = analyze(prob, cfg_swz, arch="gfx942")["cache"]["l2"]["hit_rate"]
+        self.assertGreater(r_xcd, r_row)
+        self.assertGreater(r_xcd, r_swz)
+
+        # 2. Non-XCD-divisible N tiles (57 cols, gcd(57, 8)=1): row_major B L2 reuse collapses to 0%
+        prob_57 = ProblemSpec(M=14592, N=14592, K=8192, dtype="bf16")
+        c_x57 = KernelConfig(block_m=192, block_n=256, block_k=64, waves_m=2, waves_n=4, pid_traversal="xcd_chunked", group_size_m=8, chunk_size=32)
+        c_r57 = KernelConfig(block_m=192, block_n=256, block_k=64, waves_m=2, waves_n=4, pid_traversal="row_major")
         self.assertGreater(
-            analyze(prob, cfg_xcd, arch="gfx942")["cache"]["l2"]["hit_rate"],
-            analyze(prob, cfg_row, arch="gfx942")["cache"]["l2"]["hit_rate"],
+            analyze(prob_57, c_x57, arch="gfx950")["cache"]["l2"]["hit_rate"],
+            analyze(prob_57, c_r57, arch="gfx950")["cache"]["l2"]["hit_rate"] + 0.30,
         )
 
     def test_lds_swizzle_eliminates_bank_conflict(self) -> None:
@@ -362,6 +375,37 @@ class TestAnalysisEngine(unittest.TestCase):
         # Token A has cross-expert fan-out > g_n and stays >90% L2-resident
         self.assertGreater(pools["a"]["l2_fanout"], r_ds["cache"]["traversal"]["supertile_n_per_xcd"])
         self.assertGreater(pools["a"]["l2_hit_bytes"] / pools["a"]["duplicated_bytes"], 0.90)
+
+    def test_three_layer_remapper_dispatch_sim_and_serpentine_carryover(self) -> None:
+        from analyzers.core.dispatch_sim import simulate_gemm_dispatch
+        from analyzers.core.remappers import remap_gemm_hw_slot, resolve_gemm_wc
+
+        # 1. Exact (W, C) equivalence: row_major -> (1, 1), col_major -> (M, 1)
+        self.assertEqual(resolve_gemm_wc("row_major", 8, 32, 64), (1, 1))
+        self.assertEqual(resolve_gemm_wc("col_major", 8, 32, 64), (64, 1))
+        self.assertEqual(resolve_gemm_wc("swizzle_m", 8, 32, 64), (8, 1))
+        self.assertEqual(resolve_gemm_wc("xcd_chunked", 8, 32, 64), (8, 32))
+        self.assertEqual(remap_gemm_hw_slot(0, 0, 16, 16, 8, 32, 8), (0, 0))
+
+        # 2. Exact Round 0 -> Round 1 B carryover:
+        #    - On 8-XCD 16x32 (1 band == 1 wave): plain keeps each XCD on the exact same columns (l2_carry_b=1.0),
+        #      while reversing Band 1 swaps XCD 0 <-> XCD 7 (l2_carry_b=0.0, l3_carry_b=1.0)!
+        #    - On 1-XCD 16x8 (2 rounds/band turnaround): serpentine keeps turnaround columns hot in L2!
+        plain_8 = simulate_gemm_dispatch(16, 32, 8, 32, 8, 32, num_rounds=2, serpentine=False)
+        serp_8 = simulate_gemm_dispatch(16, 32, 8, 32, 8, 32, num_rounds=2, serpentine=True)
+        self.assertEqual(plain_8["rounds_simulated"], 2)
+        self.assertEqual(plain_8["l2_carry_b"], 1.0)
+        self.assertEqual(serp_8["l3_carry_b"], 1.0)
+
+        plain_1 = simulate_gemm_dispatch(16, 8, 8, 32, 1, 32, num_rounds=2, serpentine=False)
+        serp_1 = simulate_gemm_dispatch(16, 8, 8, 32, 1, 32, num_rounds=2, serpentine=True)
+        self.assertEqual(plain_1["l2_carry_b"], 0.0)
+        self.assertEqual(serp_1["l2_carry_b"], 0.0)  # band 0 finishes at slot 64 (2 rounds)
+        # Round 0 finishes Band 0 (slots 0..31 -> n=0..3), Round 1 starts Band 1 (n=0..3 plain vs n=7..4 serp):
+        # On 16x6 with W=8, slots=32: Round 0 gets n=0..3, Round 1 gets n=4..5 (Band 0) + Band 1 turnaround!
+        p_turn = simulate_gemm_dispatch(16, 6, 8, 32, 1, 32, num_rounds=2, serpentine=False)
+        s_turn = simulate_gemm_dispatch(16, 6, 8, 32, 1, 32, num_rounds=2, serpentine=True)
+        self.assertGreater(p_turn["l2_carry_b"], s_turn["l2_carry_b"])
 
 
 if __name__ == "__main__":

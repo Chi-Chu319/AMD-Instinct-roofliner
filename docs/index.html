@@ -21,7 +21,7 @@
   nav { position: sticky; top: 0; z-index: 50; backdrop-filter: blur(10px); background: rgba(255,255,255,0.92); border-bottom: 1px solid var(--border); padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 15px; color: var(--text); }
   .brand-dot { width: 11px; height: 11px; border-radius: 3px; background: var(--red); }
-  .nav-links { display: flex; gap: 6px; flex-wrap: wrap; }
+  .nav-links { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .nav-links a { color: var(--muted); text-decoration: none; font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 8px; }
   .nav-links a:hover { color: var(--red); background: var(--red-soft); }
   main { max-width: 1180px; margin: 0 auto; padding: 32px 24px 72px; }
@@ -99,6 +99,7 @@
   <div class="nav-links">
     <a href="#arch">1. Architecture</a><a href="#hw-model">2. Hardware Model</a>
     <a href="#xcd">3. XCD &amp; Causal</a><a href="#search">4. Grid Search</a><a href="#human-agent">5. Human + Agent</a>
+    <a href="traversal_visualizer.html" style="color:var(--red);background:var(--red-soft);border:1px solid var(--red-border)">(W,C) Viz &rarr;</a>
   </div>
 </nav>
 <main>
@@ -144,7 +145,7 @@
         <rect x="298" y="122" width="294" height="84" rx="9" fill="#f8fafc" stroke="#cbd5e1"/>
         <text x="445" y="144" text-anchor="middle" fill="#0f172a" font-size="12" font-weight="800">analyzers/core/ (Primitives + HW Docs)</text>
         <text x="445" y="165" text-anchor="middle" fill="#334155" font-size="11">MFMA Selector &bull; LDS Banks &amp; VMEM Issue</text>
-        <text x="445" y="185" text-anchor="middle" fill="#334155" font-size="11">4-Bucket VMEM + Little's Law &bull; 4-Pipe Ranker</text>
+        <text x="445" y="185" text-anchor="middle" fill="#334155" font-size="11">Unified (W,C) Sim + Little's Law &bull; 4-Pipe Ranker</text>
         <line x1="610" y1="117" x2="672" y2="117" stroke="#d91b24" stroke-width="2.5" marker-end="url(#arr)"/>
         <rect x="618" y="89" width="48" height="20" rx="5" fill="#d91b24"/>
         <text x="642" y="103" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="800">JSON</text>
@@ -203,7 +204,7 @@
         <text x="544" y="42" text-anchor="middle" fill="#047857" font-size="13" font-weight="800">3. L2 (4 MB / XCD)</text>
         <text x="544" y="64" text-anchor="middle" fill="#0f172a" font-size="12" font-weight="700">28 TB/s &bull; ~90 ns</text>
         <text x="544" y="86" text-anchor="middle" fill="#334155" font-size="11">Cross-CU reuse in XCD</text>
-        <text x="544" y="104" text-anchor="middle" fill="#334155" font-size="11">HipKittens (W,C) swizzle</text>
+        <text x="544" y="104" text-anchor="middle" fill="#334155" font-size="11">Exact (W,C) wave sim</text>
         <text x="544" y="128" text-anchor="middle" fill="#047857" font-size="10.5">Catches duplicate reads</text>
         <line x1="634" y1="82" x2="670" y2="82" stroke="#64748b" stroke-width="2" marker-end="url(#af)"/>
         <rect x="676" y="18" width="180" height="128" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
@@ -260,7 +261,7 @@
   </section>
   <section id="xcd">
     <div class="sec-head"><span class="sec-num">03</span><h2>Chiplet / XCD Swizzling &amp; Causal Load Balance</h2></div>
-    <p class="sec-desc">On 8-XCD MI300X/MI355X GPUs, unremapped SPI dispatch (<code>xcd = (pid // 32) % 8</code>) can alias light vs. heavy causal triangles onto different XCDs—creating a <b>1.87&times; slowdown</b> while thrashing L2. Toggle schemes below (32K Causal GQA, BF16 on MI355X):</p>
+    <p class="sec-desc">On 8-XCD MI300X/MI355X GPUs, unremapped SPI dispatch (<code>xcd = (pid // 32) % 8</code>) can alias light vs. heavy causal triangles onto different XCDs—creating a <b>1.87&times; slowdown</b> while thrashing L2. <a href="traversal_visualizer.html" style="color:var(--red);font-weight:700">Open the interactive (W, C) GEMM traversal visualizer &rarr;</a></p>
     <div class="card">
       <div class="card-title">Per-XCD Causal KV-Tile Workload Distribution (8 XCDs) <span class="badge" id="xcd-badge">1.872x Imbalanced</span></div>
       <div class="tab-bar" id="xcd-tabs">
@@ -421,9 +422,7 @@ const PRESETS = {
       { name: "VALU", cycles: 112,  pct: 5.4,   color: "#d97706" }
     ],
     regs: [
-      { lbl: "C Acc (A)", v: 128, c: "#d91b24" },
-      { lbl: "A op (V)",  v: 64,  c: "#0284c7" },
-      { lbl: "B op (V)",  v: 32,  c: "#7c3aed" }
+      { lbl: "C Acc (A)", v: 128, c: "#d91b24" }, { lbl: "A op (V)", v: 64, c: "#0284c7" }, { lbl: "B op (V)", v: 32, c: "#7c3aed" }
     ],
     insight: "<b>Balanced Compute+VMEM Roofline:</b> VMEM (2073c) and MFMA (2048c) match nearly 1:1 with HipKittens (W=8, C=32) swizzling (80% L2 hit). Fits under 256 regs/wave (224/512) for 8-wave ping-pong."
   },
@@ -437,9 +436,7 @@ const PRESETS = {
       { name: "VALU", cycles: 64,   pct: 4.0,   color: "#d97706" }
     ],
     regs: [
-      { lbl: "C Acc (A)",      v: 4,  c: "#d91b24" },
-      { lbl: "A op (V)",       v: 8,  c: "#0284c7" },
-      { lbl: "B VGPR PF (4x)", v: 32, c: "#059669" }
+      { lbl: "C Acc (A)", v: 4, c: "#d91b24" }, { lbl: "A op (V)", v: 8, c: "#0284c7" }, { lbl: "B VGPR PF (4x)", v: 32, c: "#059669" }
     ],
     insight: "<b>Memory-Bound Decode (M=1):</b> B weights stream straight from HBM (97%) into a 4-stage VGPR prefetch queue bypassing LDS (<code>lds=a_only</code> holds 5 KB static A). 44/512 regs unlocks high CU occupancy + in-WG <code>waves_k=2</code>."
   },
@@ -496,7 +493,6 @@ const XCD_MODES = {
     note: "<b>2.9&times; faster than Naive (95.7% Roofline):</b> Pins whole KV heads per XCD for <b>91.5% L2 KV reuse</b> while running heavy Q-blocks first (<code>reverse_Q</code>) for zero causal imbalance."
   }
 };
-
 function renderPreset(key) {
   const p = PRESETS[key];
   document.getElementById("p-rec").textContent = p.rec;
@@ -508,46 +504,24 @@ function renderPreset(key) {
   document.getElementById("s-lmode").textContent = p.lmode;
   document.getElementById("p-insight").innerHTML = p.insight;
   document.getElementById("reg-summary").textContent = `${p.totalRegs} / 512 regs (max ${p.maxWgs} WG/CU)`;
-  document.getElementById("pipe-bars").innerHTML = p.pipes.map((x, i) => `
-    <div class="bar-row">
-      <strong style="color:${x.color}">#${i+1} ${x.name}</strong>
-      <div class="bar-track"><div class="bar-fill" style="width:${Math.max(x.pct, 7)}%;background:${x.color}">${x.pct.toFixed(1)}%</div></div>
-      <span style="text-align:right;color:var(--muted);font-weight:600">${x.cycles} cyc</span>
-    </div>`).join("");
-  const stack = document.getElementById("reg-stack");
-  stack.innerHTML = p.regs.map(r => `<div class="reg-seg" style="width:${(r.v/512)*100}%;background:${r.c}">${r.v >= 24 ? r.v : ""}</div>`).join("") + '<div class="reg-line-256"></div>';
+  document.getElementById("pipe-bars").innerHTML = p.pipes.map((x, i) => `<div class="bar-row"><strong style="color:${x.color}">#${i+1} ${x.name}</strong><div class="bar-track"><div class="bar-fill" style="width:${Math.max(x.pct,7)}%;background:${x.color}">${x.pct.toFixed(1)}%</div></div><span style="text-align:right;color:var(--muted);font-weight:600">${x.cycles} cyc</span></div>`).join("");
+  document.getElementById("reg-stack").innerHTML = p.regs.map(r => `<div class="reg-seg" style="width:${(r.v/512)*100}%;background:${r.c}">${r.v >= 24 ? r.v : ""}</div>`).join("") + '<div class="reg-line-256"></div>';
   document.getElementById("reg-legend").innerHTML = p.regs.map(r => `<span><i class="sw" style="background:${r.c}"></i>${r.lbl}: <b>${r.v}</b></span>`).join("");
 }
-
 function renderXcd(key) {
   const x = XCD_MODES[key];
   document.getElementById("x-tflops").textContent = x.tflops;
   document.getElementById("x-tflops").style.color = key === "naive" ? "var(--red)" : (key === "zig_zag" ? "var(--amber)" : "var(--green)");
   document.getElementById("x-imb").textContent = x.imb;
   document.getElementById("x-l2").textContent = x.l2;
-  const b = document.getElementById("xcd-badge");
-  b.textContent = x.badge; b.className = x.badgeCls;
+  const b = document.getElementById("xcd-badge"); b.textContent = x.badge; b.className = x.badgeCls;
   document.getElementById("xcd-formula").innerHTML = x.formula;
   document.getElementById("xcd-note").innerHTML = x.note;
-  const chart = document.getElementById("xcd-chart");
-  chart.innerHTML = '<div class="xcd-ref"></div><div class="xcd-ref-lbl">1.00x Ideal</div>' + x.ratios.map((r, i) => {
-    const h = Math.max(14, Math.round((r / 2.0) * 145));
-    const col = r > 1.25 ? "#d91b24" : (r < 0.75 ? "#94a3b8" : "#059669");
-    return `<div class="xcd-col"><div class="xcd-bar" style="height:${h}px;background:${col}">${r.toFixed(2)}</div><span class="xcd-lbl">XCD${i}</span></div>`;
-  }).join("");
+  document.getElementById("xcd-chart").innerHTML = '<div class="xcd-ref"></div><div class="xcd-ref-lbl">1.00x Ideal</div>' + x.ratios.map((r, i) => `<div class="xcd-col"><div class="xcd-bar" style="height:${Math.max(14,Math.round((r/2.0)*145))}px;background:${r>1.25?"#d91b24":(r<0.75?"#94a3b8":"#059669")}">${r.toFixed(2)}</div><span class="xcd-lbl">XCD${i}</span></div>`).join("");
 }
-
-document.querySelectorAll("#preset-tabs .tab-btn").forEach(btn => btn.onclick = () => {
-  document.querySelectorAll("#preset-tabs .tab-btn").forEach(b => b.classList.remove("active"));
-  btn.classList.add("active"); renderPreset(btn.dataset.preset);
-});
-document.querySelectorAll("#xcd-tabs .tab-btn").forEach(btn => btn.onclick = () => {
-  document.querySelectorAll("#xcd-tabs .tab-btn").forEach(b => b.classList.remove("active"));
-  btn.classList.add("active"); renderXcd(btn.dataset.xcd);
-});
-renderPreset("fp4_gemm");
-renderXcd("naive");
-
+document.querySelectorAll("#preset-tabs .tab-btn").forEach(btn => btn.onclick = () => { document.querySelectorAll("#preset-tabs .tab-btn").forEach(b => b.classList.remove("active")); btn.classList.add("active"); renderPreset(btn.dataset.preset); });
+document.querySelectorAll("#xcd-tabs .tab-btn").forEach(btn => btn.onclick = () => { document.querySelectorAll("#xcd-tabs .tab-btn").forEach(b => b.classList.remove("active")); btn.classList.add("active"); renderXcd(btn.dataset.xcd); });
+renderPreset("fp4_gemm"); renderXcd("naive");
 const GRID_DIMS = [64, 128, 256, 512];
 const GRID_A = [
   [{bm:64,bn:64,ok:true,t:1235,regs:32,lds:32,ref:[[{ok:true,t:892,l2:41},{ok:true,t:1511,l2:81},{ok:true,t:1537,l2:81}],[{ok:true,t:1235,l2:41},{ok:true,t:2070,l2:81},{ok:true,t:2121,l2:81}],[{ok:true,t:1226,l2:41},{ok:true,t:2054,l2:81},{ok:true,t:2104,l2:81}]]},
@@ -563,9 +537,7 @@ const GRID_A = [
    {bm:256,bn:256,ok:true,t:4833,regs:224,lds:128,promo:true,ref:[[{ok:true,t:4515,l2:41},{ok:true,t:7423,l2:80},{ok:true,t:7683,l2:80}],[{ok:true,t:4833,l2:41},{ok:true,t:7918,l2:80},{ok:true,t:8217,l2:80}],[{ok:false,why:"LDS>160K"},{ok:false,why:"LDS>160K"},{ok:false,why:"LDS>160K"}]]},
    {bm:256,bn:512,ok:false,why:"LDS>160K"}],
   [{bm:512,bn:64,ok:true,t:3220,regs:200,lds:144,promo:true,ref:[[{ok:true,t:3038,l2:73},{ok:true,t:3220,l2:76},{ok:true,t:3299,l2:76}],[{ok:true,t:3220,l2:73},{ok:true,t:3413,l2:76},{ok:true,t:3502,l2:76}],[{ok:false,why:"LDS>160K"},{ok:false,why:"LDS>160K"},{ok:false,why:"LDS>160K"}]]},
-   {bm:512,bn:128,ok:false,why:"Reg>512"},
-   {bm:512,bn:256,ok:false,why:"LDS>160K"},
-   {bm:512,bn:512,ok:false,why:"AGPR>256"}]
+   {bm:512,bn:128,ok:false,why:"Reg>512"},{bm:512,bn:256,ok:false,why:"LDS>160K"},{bm:512,bn:512,ok:false,why:"AGPR>256"}]
 ];
 let selR = 2, selC = 2;
 function renderGridSearch() {
@@ -574,9 +546,8 @@ function renderGridSearch() {
   GRID_A.forEach((row, r) => {
     html += `<div class="gs-hdr">${GRID_DIMS[r]}</div>`;
     row.forEach((cell, c) => {
-      if (!cell.ok) {
-        html += `<div class="gs-cell pruned"><div class="gs-val">&times;</div><div class="gs-sub">${cell.why}</div></div>`;
-      } else {
+      if (!cell.ok) html += `<div class="gs-cell pruned"><div class="gs-val">&times;</div><div class="gs-sub">${cell.why}</div></div>`;
+      else {
         const ratio = Math.min(1, cell.t / 4900);
         const bg = cell.promo ? `rgba(217,27,36,${(0.18 + ratio*0.72).toFixed(2)})` : `rgba(217,27,36,${(0.05 + ratio*0.24).toFixed(2)})`;
         const fg = (cell.promo && ratio > 0.65) ? "#fff" : "#0f172a";
@@ -586,20 +557,17 @@ function renderGridSearch() {
     });
   });
   g.innerHTML = html;
-
   const cur = GRID_A[selR][selC];
   document.getElementById("ref-tile-lbl").textContent = `${cur.bm}\u00d7${cur.bn}`;
   document.getElementById("ref-meta").textContent = `${cur.regs}/512 regs \u2022 ${cur.lds} KB LDS (stages=2)`;
-  let maxT = 0;
-  cur.ref.forEach(rr => rr.forEach(x => { if (x.ok && x.t > maxT) maxT = x.t; }));
+  let maxT = 0; cur.ref.forEach(rr => rr.forEach(x => { if (x.ok && x.t > maxT) maxT = x.t; }));
   const cols = ["row_major", "xcd(W=8,C=32)", "xcd + ping-pong"];
   let rhtml = '<div class="gs-hdr">Stages</div>' + cols.map(x => `<div class="gs-hdr">${x}</div>`).join("");
   cur.ref.forEach((rr, idx) => {
     rhtml += `<div class="gs-hdr">st = ${idx+1}</div>`;
     rr.forEach(x => {
-      if (!x.ok) {
-        rhtml += `<div class="gs-cell pruned"><div class="gs-val">&times;</div><div class="gs-sub">${x.why}</div></div>`;
-      } else {
+      if (!x.ok) rhtml += `<div class="gs-cell pruned"><div class="gs-val">&times;</div><div class="gs-sub">${x.why}</div></div>`;
+      else {
         const isWin = x.t === maxT;
         const alpha = (0.06 + (x.t / 8500) * 0.35).toFixed(2);
         rhtml += `<div class="gs-cell${isWin ? " winner" : ""}" style="${isWin ? "" : `background:rgba(217,27,36,${alpha});color:#0f172a`};cursor:default"><div class="gs-val">${isWin ? "&#9733; " : ""}${x.t}</div><div class="gs-sub">L2 ${x.l2}%</div></div>`;
@@ -607,8 +575,7 @@ function renderGridSearch() {
     });
   });
   document.getElementById("phase-b-grid").innerHTML = rhtml;
-  const gain = (maxT / cur.t).toFixed(2);
-  document.getElementById("ref-note").innerHTML = `<b>Phase B gain on ${cur.bm}&times;${cur.bn}:</b> <code>${cur.t} &rarr; ${maxT} TFLOPS</code> (<b>${gain}&times;</b> from HipKittens XCD swizzle + ping-pong). Try clicking <code>128&times;512</code>: it jumps 3128 &rarr; <b>7004 TFLOPS</b> in Phase B, beating <code>256&times;128</code>—showing why Phase A promotes Top-K shapes!`;
+  document.getElementById("ref-note").innerHTML = `<b>Phase B gain on ${cur.bm}&times;${cur.bn}:</b> <code>${cur.t} &rarr; ${maxT} TFLOPS</code> (<b>${(maxT/cur.t).toFixed(2)}&times;</b> from HipKittens XCD swizzle + ping-pong). Click <code>128&times;512</code> to see it overtake <code>256&times;128</code> once XCD swizzling unlocks 84% L2 reuse!`;
 }
 function selectTile(r, c) { selR = r; selC = c; renderGridSearch(); }
 renderGridSearch();

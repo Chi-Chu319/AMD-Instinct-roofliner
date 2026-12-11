@@ -1,10 +1,99 @@
-"""Shared 4-bucket additive VMEM time and Little's Law latency-hiding primitives."""
+"""Shared set-based cache hit calculator, 4-bucket additive VMEM time, and Little's Law hiding."""
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
+from analyzers.core.dispatch_sim import simulate_gemm_dispatch
+from analyzers.core.remappers import resolve_gemm_wc
 from utils import cdiv
+
+
+def resolve_wc_params(
+    traversal: str,
+    group_size_m: int,
+    chunk_size: int,
+    num_pid_m: int,
+) -> Tuple[int, int]:
+    """Alias to `analyzers.core.remappers.resolve_gemm_wc` for backwards compatibility."""
+    return resolve_gemm_wc(traversal, group_size_m, chunk_size, num_pid_m)
+
+
+def simulate_wc_wave(
+    num_pid_m: int,
+    num_pid_n: int,
+    window_m: int,
+    chunk_size: int,
+    num_xcds: int,
+    slots_per_xcd: int,
+    serpentine: bool = False,
+) -> Dict[str, Any]:
+    """Alias to 2-round `analyzers.core.dispatch_sim.simulate_gemm_dispatch`."""
+    return simulate_gemm_dispatch(
+        num_pid_m=num_pid_m,
+        num_pid_n=num_pid_n,
+        window_m=window_m,
+        chunk_size=chunk_size,
+        num_xcds=num_xcds,
+        slots_per_xcd=slots_per_xcd,
+        num_rounds=2,
+        serpentine=serpentine,
+    )
+
+
+def compute_operand_cache_splits(
+    dup_bytes: float,
+    compulsory_bytes: float,
+    spatial_l2: float,
+    l2_carry: float,
+    spatial_l3: float,
+    l3_carry: float,
+    l2_fit: float,
+    l3_wave_fit: float,
+    l2_bytes_per_xcd: float,
+    l3_bytes: float,
+    total_rounds: int = 1,
+    l2_round_fit: float = 0.0,
+    l3_round_fit: float = 0.0,
+    total_reused_compulsory_bytes: float = 0.0,
+    l2_ws_xcd: float = 0.0,
+) -> Tuple[float, float, float]:
+    """Set-based L2 / L3 / HBM-spill split for one operand's duplicated bytes (zero magic constants).
+
+    Separates the three physical residency timescales cleanly:
+      1. Intra-round spatial reuse (`spatial_l2`, `spatial_l3`) at the same k-step,
+         gated by K-window capacity (`l2_fit`, `l3_wave_fit`).
+      2. Inter-round Round 0 -> Round 1 temporal carryover (`l2_carry`, `l3_carry`),
+         gated by full-K round capacity (`l2_round_fit`, `l3_round_fit`) because a tile
+         from k=0 only survives into Round 1 if Round 0's full K-loop fits in cache.
+      3. Full-tensor temporal residency: requires all concurrently reused operands
+         (`total_reused_compulsory_bytes`, e.g., A+B or K+V) to fit jointly in cache
+         — or, in L2, the single hot operand plus the streaming K-window (`compulsory + l2_ws_xcd <= L2`).
+    """
+    if dup_bytes <= 0.0:
+        return 0.0, 0.0, 0.0
+
+    joint_comp = total_reused_compulsory_bytes if total_reused_compulsory_bytes > 0.0 else compulsory_bytes
+    later_round_frac = (total_rounds - 1.0) / total_rounds if total_rounds > 1 else 0.0
+
+    l2_spatial_eff = min(1.0, spatial_l2 * l2_fit)
+    l2_carry_eff = (1.0 - l2_spatial_eff) * l2_carry * l2_round_fit * later_round_frac
+    if compulsory_bytes > 0.0 and (
+        joint_comp <= l2_bytes_per_xcd or (compulsory_bytes + l2_ws_xcd) <= l2_bytes_per_xcd
+    ):
+        l2_temporal = 1.0
+    else:
+        l2_temporal = 0.0
+    l2_hit_rate = min(1.0, max(l2_spatial_eff + l2_carry_eff, l2_temporal))
+    l2_hit_bytes = dup_bytes * l2_hit_rate
+
+    l3_spatial_eff = min(1.0, spatial_l3 * l3_wave_fit)
+    l3_carry_eff = (1.0 - l3_spatial_eff) * l3_carry * l3_round_fit * later_round_frac
+    l3_temporal = 1.0 if (compulsory_bytes > 0.0 and joint_comp <= l3_bytes) else 0.0
+    l3_cond_rate = min(1.0, max(l3_spatial_eff + l3_carry_eff, l3_temporal))
+    l3_hit_bytes = (dup_bytes - l2_hit_bytes) * l3_cond_rate
+    hbm_spill_bytes = dup_bytes - l2_hit_bytes - l3_hit_bytes
+    return l2_hit_bytes, l3_hit_bytes, hbm_spill_bytes
 
 
 def compute_additive_vmem_time(
