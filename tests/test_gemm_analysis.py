@@ -407,6 +407,53 @@ class TestAnalysisEngine(unittest.TestCase):
         s_turn = simulate_gemm_dispatch(16, 6, 8, 32, 1, 32, num_rounds=2, serpentine=True)
         self.assertGreater(p_turn["l2_carry_b"], s_turn["l2_carry_b"])
 
+        # 3. Bit-exactness of O(chunks)/bitmask fast paths vs brute-force per-slot remappers
+        from analyzers.core.dispatch_sim import simulate_attention_dispatch
+        from analyzers.core.remappers import remap_attn_hw_slot
+
+        for nm, nn, w, c, nx, slots, serp in [
+            (76, 57, 8, 64, 8, 32, False),
+            (76, 57, 8, 64, 8, 32, True),
+            (13, 19, 3, 1, 8, 32, True),
+            (5, 7, 3, 7, 4, 17, True),
+            (64, 64, 1, 1, 8, 64, False),
+        ]:
+            got = simulate_gemm_dispatch(nm, nn, w, c, nx, slots, 2, serp)
+            m0 = [set() for _ in range(nx)]
+            n0 = [set() for _ in range(nx)]
+            cnt0 = 0
+            for x in range(nx):
+                for off in range(slots):
+                    coord = remap_gemm_hw_slot(x, off, nm, nn, w, c, nx, serpentine=serp)
+                    if coord is None:
+                        break
+                    m0[x].add(coord[0])
+                    n0[x].add(coord[1])
+                    cnt0 += 1
+            self.assertEqual(got["u_m_chip"], len(set().union(*m0)))
+            self.assertEqual(got["u_n_chip"], len(set().union(*n0)))
+            self.assertAlmostEqual(got["spatial_l2_a"], 1.0 - sum(len(s) for s in m0) / cnt0, places=9)
+            self.assertAlmostEqual(got["spatial_l2_b"], 1.0 - sum(len(s) for s in n0) / cnt0, places=9)
+
+        for tkv, qg, nqb, skv, sched, nx, slots in [
+            (8, 4, 256, 1, "naive", 8, 32),
+            (11, 4, 17, 1, "xcd_head_balanced", 8, 32),
+            (3, 1, 3, 1, "zig_zag", 4, 19),
+            (1, 64, 128, 1, "xcd_head_balanced", 8, 64),
+        ]:
+            got = simulate_attention_dispatch(tkv, qg, nqb, skv, sched, nx, slots, 2)
+            k0 = [set() for _ in range(nx)]
+            cnt0 = 0
+            for x in range(nx):
+                for off in range(slots):
+                    coord = remap_attn_hw_slot(x, off, tkv, qg, nqb, skv, sched, nx, slots)
+                    if coord is None:
+                        break
+                    k0[x].add(coord[0])
+                    cnt0 += 1
+            self.assertEqual(got["u_kv_chip"], len(set().union(*k0)))
+            self.assertAlmostEqual(got["spatial_l2_kv"], 1.0 - sum(len(s) for s in k0) / cnt0, places=9)
+
 
 if __name__ == "__main__":
     unittest.main()

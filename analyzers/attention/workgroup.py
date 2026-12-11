@@ -2,12 +2,120 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from functools import lru_cache
+from math import gcd
+from typing import Any, Dict, List, Tuple
 
 from analyzers.attention.roofline import resolve_gqa_pack_heads
 from analyzers.attention.types import AttentionKernelConfig, AttentionProblemSpec
 from specs.loader import resolve_attention_dtypes
 from utils import cdiv
+
+
+def _accumulate_cyclic_pairs(
+    xcd_work: List[float],
+    pair_weights: List[float],
+    h_count: int,
+    num_xcds: int,
+) -> None:
+    """Distribute `h_count` identical copies of `pair_weights` cyclically across `num_xcds` in O(period)."""
+    num_pairs = len(pair_weights)
+    if h_count <= 0 or num_pairs <= 0:
+        return
+    period_h = num_xcds // gcd(num_pairs, num_xcds)
+    full_cycles, rem_h = divmod(h_count, period_h)
+    if full_cycles > 0:
+        cyc_work = [0.0] * num_xcds
+        for h in range(period_h):
+            base = h * num_pairs
+            for idx, pw in enumerate(pair_weights):
+                cyc_work[(base + idx) % num_xcds] += pw
+        for x in range(num_xcds):
+            xcd_work[x] += cyc_work[x] * full_cycles
+    for h in range(rem_h):
+        base = h * num_pairs
+        for idx, pw in enumerate(pair_weights):
+            xcd_work[(base + idx) % num_xcds] += pw
+
+
+@lru_cache(maxsize=4096)
+def _simulate_causal_xcd_balance(
+    total_kv_heads: int,
+    q_groups_per_kv: int,
+    num_q_blocks: int,
+    split_kv: int,
+    seqlen_q: int,
+    q_offset: int,
+    bm_seq: int,
+    block_n: int,
+    full_kv_iters: int,
+    causal_schedule: str,
+    num_xcds: int,
+    spi_chunk: int,
+) -> Tuple[Tuple[float, ...], float, str]:
+    """Memoized exact per-XCD causal KV-tile workload simulation across `num_xcds` XCDs."""
+    q_weights = [
+        float(min(full_kv_iters, max(1, cdiv(min(seqlen_q, (q + 1) * bm_seq) + q_offset, block_n))))
+        for q in range(num_q_blocks)
+    ]
+    h_total = total_kv_heads * q_groups_per_kv * split_kv
+    xcd_work = [0.0] * num_xcds
+
+    if causal_schedule == "naive":
+        remap_desc = f"none (SPI default: xcd = (pid // {spi_chunk}) % {num_xcds})"
+        cycle_wgs = spi_chunk * num_xcds
+        period_h = cycle_wgs // gcd(num_q_blocks, cycle_wgs)
+        full_cycles, rem_h = divmod(h_total, period_h)
+        if full_cycles > 0:
+            cyc_work = [0.0] * num_xcds
+            for h in range(period_h):
+                base = h * num_q_blocks
+                for q, w in enumerate(q_weights):
+                    cyc_work[((base + q) // spi_chunk) % num_xcds] += w
+            for x in range(num_xcds):
+                xcd_work[x] += cyc_work[x] * full_cycles
+        for h in range(rem_h):
+            base = h * num_q_blocks
+            for q, w in enumerate(q_weights):
+                xcd_work[((base + q) // spi_chunk) % num_xcds] += w
+
+    elif causal_schedule == "zig_zag":
+        remap_desc = f"symmetric_q_pair (pair q with Q-1-q across {num_xcds} XCDs)"
+        pair_weights = [
+            q_weights[i] + (q_weights[num_q_blocks - 1 - i] if i != num_q_blocks - 1 - i else 0.0)
+            for i in range(cdiv(num_q_blocks, 2))
+        ]
+        _accumulate_cyclic_pairs(xcd_work, pair_weights, h_total, num_xcds)
+
+    else:  # "xcd_head_balanced"
+        whole_kv = (total_kv_heads // num_xcds) * num_xcds
+        rem_kv = total_kv_heads - whole_kv
+        tri_sum = sum(q_weights)
+        per_kv_groups = q_groups_per_kv * split_kv
+        if whole_kv > 0:
+            per_xcd_whole = (whole_kv // num_xcds) * per_kv_groups * tri_sum
+            for x in range(num_xcds):
+                xcd_work[x] += per_xcd_whole
+        if rem_kv > 0:
+            pair_weights = [
+                q_weights[i] + (q_weights[num_q_blocks - 1 - i] if i != num_q_blocks - 1 - i else 0.0)
+                for i in range(cdiv(num_q_blocks, 2))
+            ]
+            _accumulate_cyclic_pairs(xcd_work, pair_weights, rem_kv * per_kv_groups, num_xcds)
+        if rem_kv == 0:
+            remap_desc = f"xcd = kv_head % {num_xcds} + reverse_Q (heavy-first per XCD)"
+        elif whole_kv == 0:
+            remap_desc = f"symmetric_q_fold (B*Hkv={total_kv_heads} < {num_xcds} XCDs: pair q & Q-1-q across XCDs)"
+        else:
+            remap_desc = (
+                f"hybrid: {whole_kv} KV heads pinned (xcd=kv_head%{num_xcds}) + "
+                f"{rem_kv} remainder head(s) symmetric_q_fold"
+            )
+
+    mean_xcd = sum(xcd_work) / max(1, num_xcds)
+    ratios = tuple(round(w / mean_xcd, 3) if mean_xcd > 0 else 1.0 for w in xcd_work)
+    xcd_imb = max(ratios) if ratios else 1.0
+    return ratios, xcd_imb, remap_desc
 
 
 def analyze_attention_workgroup(
@@ -63,89 +171,21 @@ def analyze_attention_workgroup(
         causal_imb = 1.0
         remap_desc = "non_causal_or_single_q_block (uniform work)"
     else:
-        q_weights = [
-            float(min(full_kv_iters, max(1, cdiv(min(problem.seqlen_q, (q + 1) * bm_seq) + q_offset, config.block_n))))
-            for q in range(num_q_blocks)
-        ]
-        # Total logical head-groups (each runs the same Q-block triangle 0..Q-1)
-        h_total = total_kv_heads * q_groups_per_kv * config.split_kv
-        xcd_work = [0.0] * num_xcds
-
-        if config.causal_schedule == "naive":
-            # Default AMD SPI dispatch without remapping: contiguous chunks of `spi_chunk` WGs
-            # round-robin across XCDs -> xcd = (pid // spi_chunk) % num_xcds.
-            # Notice: when Q is a multiple of spi_chunk (e.g. Q=256 = 8*32 on MI355X),
-            # every head aliases light Q-blocks onto XCD 0 and heavy Q-blocks onto XCD 7!
-            remap_desc = f"none (SPI default: xcd = (pid // {spi_chunk}) % {num_xcds})"
-            # Aggregate efficiently over periodic pattern of length lcm(Q, spi_chunk * num_xcds)
-            # or directly over h_total (bounded via period reduction).
-            from math import gcd
-            cycle_wgs = spi_chunk * num_xcds
-            period_h = cycle_wgs // gcd(num_q_blocks, cycle_wgs)
-            full_cycles = h_total // period_h
-            rem_h = h_total % period_h
-            if full_cycles > 0:
-                cyc_work = [0.0] * num_xcds
-                for h in range(period_h):
-                    base = h * num_q_blocks
-                    for q, w in enumerate(q_weights):
-                        cyc_work[((base + q) // spi_chunk) % num_xcds] += w
-                for x in range(num_xcds):
-                    xcd_work[x] += cyc_work[x] * full_cycles
-            for h in range(rem_h):
-                base = h * num_q_blocks
-                for q, w in enumerate(q_weights):
-                    xcd_work[((base + q) // spi_chunk) % num_xcds] += w
-
-        elif config.causal_schedule == "zig_zag":
-            # Symmetric Q-folding: pair light q with heavy (Q-1-q) and stripe pairs across XCDs.
-            remap_desc = f"symmetric_q_pair (pair q with Q-1-q across {num_xcds} XCDs)"
-            pair_weights = [
-                q_weights[i] + (q_weights[num_q_blocks - 1 - i] if i != num_q_blocks - 1 - i else 0.0)
-                for i in range(cdiv(num_q_blocks, 2))
-            ]
-            # Each head's pairs distribute cyclically across XCDs
-            num_pairs = len(pair_weights)
-            for h in range(h_total):
-                base = h * num_pairs
-                for idx, pw in enumerate(pair_weights):
-                    xcd_work[(base + idx) % num_xcds] += pw
-
-        else:  # "xcd_head_balanced"
-            # Assign whole KV heads round-robin to XCDs (preserving 100% L2 KV locality) +
-            # reverse-Q heavy-first within each XCD; any remainder KV heads (< num_xcds or
-            # total_kv_heads % num_xcds != 0) are folded symmetrically (q <-> Q-1-q) across XCDs.
-            whole_kv = (total_kv_heads // num_xcds) * num_xcds
-            rem_kv = total_kv_heads - whole_kv
-            tri_sum = sum(q_weights)
-            per_kv_groups = q_groups_per_kv * config.split_kv
-            if whole_kv > 0:
-                per_xcd_whole = (whole_kv // num_xcds) * per_kv_groups * tri_sum
-                for x in range(num_xcds):
-                    xcd_work[x] += per_xcd_whole
-            if rem_kv > 0:
-                pair_weights = [
-                    q_weights[i] + (q_weights[num_q_blocks - 1 - i] if i != num_q_blocks - 1 - i else 0.0)
-                    for i in range(cdiv(num_q_blocks, 2))
-                ]
-                num_pairs = len(pair_weights)
-                for h in range(rem_kv * per_kv_groups):
-                    base = h * num_pairs
-                    for idx, pw in enumerate(pair_weights):
-                        xcd_work[(base + idx) % num_xcds] += pw
-            if rem_kv == 0:
-                remap_desc = f"xcd = kv_head % {num_xcds} + reverse_Q (heavy-first per XCD)"
-            elif whole_kv == 0:
-                remap_desc = f"symmetric_q_fold (B*Hkv={total_kv_heads} < {num_xcds} XCDs: pair q & Q-1-q across XCDs)"
-            else:
-                remap_desc = (
-                    f"hybrid: {whole_kv} KV heads pinned (xcd=kv_head%{num_xcds}) + "
-                    f"{rem_kv} remainder head(s) symmetric_q_fold"
-                )
-
-        mean_xcd = sum(xcd_work) / max(1, num_xcds)
-        xcd_work_ratios = [round(w / mean_xcd, 3) if mean_xcd > 0 else 1.0 for w in xcd_work]
-        xcd_imb = max(xcd_work_ratios) if xcd_work_ratios else 1.0
+        ratios_tup, xcd_imb, remap_desc = _simulate_causal_xcd_balance(
+            total_kv_heads=total_kv_heads,
+            q_groups_per_kv=q_groups_per_kv,
+            num_q_blocks=num_q_blocks,
+            split_kv=config.split_kv,
+            seqlen_q=problem.seqlen_q,
+            q_offset=q_offset,
+            bm_seq=bm_seq,
+            block_n=config.block_n,
+            full_kv_iters=full_kv_iters,
+            causal_schedule=config.causal_schedule,
+            num_xcds=num_xcds,
+            spi_chunk=spi_chunk,
+        )
+        xcd_work_ratios = list(ratios_tup)
         # Forward-Q naive dispatch also suffers wave-front tail-round stragglers
         tail_imb = (
             1.0 + (1.0 / max(0.25, causal_frac) - 1.0) / max(1.0, rounds * 0.5)
