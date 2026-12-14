@@ -3,19 +3,73 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, Optional
+from functools import lru_cache
+from random import Random
+from typing import Any, Dict, Optional, Tuple
+
+from utils import cdiv
+
+
+@lru_cache(maxsize=128)
+def _random_expert_counts(tokens: int, experts: int, top_k: int) -> Tuple[int, ...]:
+    """Representative binomial quantiles for independent uniform top-k routing.
+
+    Start at the mode to avoid underflow on long contexts. Sample the marginal
+    distribution, not token IDs, and preserve the exact assignment budget.
+    """
+    if top_k == experts:
+        return (tokens,) * experts
+    p = top_k / experts
+    mode = int((tokens + 1) * p)
+    weights = {mode: 1.0}
+    for x in range(mode, 0, -1):
+        weights[x - 1] = weights[x] * x * (1 - p) / ((tokens - x + 1) * p)
+        if weights[x - 1] < 1e-14:
+            break
+    for x in range(mode, tokens):
+        weights[x + 1] = weights[x] * (tokens - x) * p / ((x + 1) * (1 - p))
+        if weights[x + 1] < 1e-14:
+            break
+
+    total = sum(weights.values())
+    cumulative = 0.0
+    counts = []
+    for x in sorted(weights):
+        cumulative += weights[x]
+        counts.extend([x] * (round(experts * cumulative / total) - len(counts)))
+    # Avoid clustering all the hottest experts in the first dispatch window.
+    Random(0).shuffle(counts)
+    delta = tokens * top_k - sum(counts)
+    for i, count in enumerate(counts):
+        if delta == 0:
+            break
+        if delta > 0 and 0 < count < tokens:
+            counts[i] += 1
+            delta -= 1
+        elif delta < 0 and count > 1:
+            counts[i] -= 1
+            delta += 1
+    # A very small expert population may have only endpoints in the sample.
+    if delta:
+        for i, count in enumerate(counts):
+            change = min(tokens - count, max(-count, delta))
+            counts[i] += change
+            delta -= change
+            if not delta:
+                break
+    return tuple(c for c in counts if c)
 
 
 @dataclass
 class ProblemSpec:
     """Problem dimensions and workload characteristics (Dense GEMM or MoE).
 
-    In dense GEMM mode (`num_experts == 1`, `top_k == 1`), computes C[M, N] = A[M, K] @ B[K, N].
-    In MoE mode (`num_experts > 1`), `M` represents the number of input tokens;
-    each token is routed to `top_k` of `num_experts` experts, so total routed
-    token-expert pairs are `M * top_k`, and each expert owns an independent
-    weight matrix B_e[K, N].
+    Supports standard dense GEMM, uniform/balanced MoE, and sorted-expert Prefill MoE
+    (`moe_sorted=True`, `moe_routing`, `expert_token_counts`, `moe_stage`).
     """
+
+    VALID_MOE_ROUTINGS = ("uniform", "coupon_collector", "zipf", "custom")
+    VALID_MOE_STAGES = ("standard", "gate_up_swiglu", "down_reduce")
 
     M: int
     N: int
@@ -29,6 +83,11 @@ class ProblemSpec:
     top_k: int = 1
     shared_experts: int = 0  # DeepSeek/Qwen-style always-active shared experts (each sees all M tokens)
     load_imbalance: float = 1.0
+    moe_sorted: bool = False
+    moe_routing: str = "uniform"
+    zipf_alpha: float = 1.0
+    expert_token_counts: Optional[Tuple[int, ...]] = None
+    moe_stage: str = "standard"
     valu_ops_mk: float = 0.0  # Hot-loop VALU ops per element of A (BM x BK) per K-tile
     valu_ops_nk: float = 0.0  # Hot-loop VALU ops per element of B (BN x BK) per K-tile
     valu_ops_mn: float = 0.0  # Hot-loop VALU ops per element of C/acc (BM x BN) per K-tile
@@ -46,6 +105,26 @@ class ProblemSpec:
             raise ValueError(f"shared_experts must be >= 0, got {self.shared_experts}")
         if self.load_imbalance < 1.0:
             raise ValueError(f"load_imbalance must be >= 1.0, got {self.load_imbalance}")
+        if self.moe_routing not in self.VALID_MOE_ROUTINGS:
+            raise ValueError(f"Invalid moe_routing '{self.moe_routing}'. Choose from {self.VALID_MOE_ROUTINGS}")
+        if self.moe_stage not in self.VALID_MOE_STAGES:
+            raise ValueError(f"Invalid moe_stage '{self.moe_stage}'. Choose from {self.VALID_MOE_STAGES}")
+        if self.moe_stage == "gate_up_swiglu" and self.N % 2:
+            raise ValueError("gate_up_swiglu requires even N for paired gate/up columns")
+        if self.zipf_alpha < 0.0:
+            raise ValueError(f"zipf_alpha must be >= 0, got {self.zipf_alpha}")
+        if self.moe_routing == "custom" and self.expert_token_counts is None:
+            raise ValueError("custom routing requires expert_token_counts")
+        if self.expert_token_counts is not None:
+            self.expert_token_counts = tuple(self.expert_token_counts)
+            if len(self.expert_token_counts) > self.num_experts or any(
+                not isinstance(c, int) or not 0 <= c <= self.M for c in self.expert_token_counts
+            ):
+                raise ValueError("Expected at most num_experts integer counts in [0, M]")
+            if sum(self.expert_token_counts) != self.M * self.top_k:
+                raise ValueError("expert_token_counts must sum to M * top_k (excluding shared experts)")
+            self.moe_routing = "custom"
+            self.moe_sorted = True
         for name, val in (
             ("valu_ops_mk", self.valu_ops_mk),
             ("valu_ops_nk", self.valu_ops_nk),
@@ -53,7 +132,6 @@ class ProblemSpec:
         ):
             if val < 0:
                 raise ValueError(f"{name} must be >= 0, got {val}")
-        # Default a_dtype / b_dtype to dtype when not explicitly specified
         if self.a_dtype is None:
             self.a_dtype = self.dtype
         if self.b_dtype is None:
@@ -63,8 +141,64 @@ class ProblemSpec:
     def is_moe(self) -> bool:
         return self.num_experts > 1 or self.shared_experts > 0
 
+    def resolve_routed_expert_tokens(self) -> Tuple[int, ...]:
+        """Return positive routed counts in dispatch order, excluding shared experts."""
+        if self.expert_token_counts is not None:
+            return tuple(c for c in self.expert_token_counts if c > 0)
+
+        total_pairs = self.M * self.top_k
+        e_total = self.num_experts
+        if e_total <= 1:
+            return (total_pairs,)
+
+        if self.moe_routing == "coupon_collector":
+            return _random_expert_counts(self.M, e_total, self.top_k)
+
+        if self.moe_routing == "zipf":
+            weights = [1.0 / ((i + 1) ** self.zipf_alpha) for i in range(e_total)]
+            w_sum = sum(weights)
+            raw = [min(self.M, int(round(total_pairs * w / w_sum))) for w in weights]
+            diff = total_pairs - sum(raw)
+            idx = 0
+            while diff > 0 and idx < e_total:
+                add = min(diff, self.M - raw[idx])
+                raw[idx] += add
+                diff -= add
+                idx += 1
+            idx = e_total - 1
+            while diff < 0 and idx >= 0:
+                sub = min(-diff, raw[idx])
+                raw[idx] -= sub
+                diff += sub
+                idx -= 1
+            active = tuple(sorted((c for c in raw if c > 0), reverse=True))
+            return active if active else (total_pairs,)
+
+        e_act = min(e_total, total_pairs)
+        q, rem = divmod(total_pairs, e_act)
+        return tuple([q + 1] * rem + [q] * (e_act - rem))
+
+    def routed_m_tile_counts(self, block_m: int) -> Tuple[int, ...]:
+        """Exact M-tile count per active routed expert."""
+        return tuple(cdiv(tok, block_m) for tok in self.resolve_routed_expert_tokens())
+
+    def build_sorted_tile_expert_ids(self, block_m: int, include_shared: bool = True) -> Tuple[int, ...]:
+        """Build concatenated `expert_id` array indexed by sorted M-tile (routed + optional shared)."""
+        routed_tiles = self.routed_m_tile_counts(block_m)
+        ids = []
+        for e_idx, m_tiles in enumerate(routed_tiles):
+            ids.extend([e_idx] * m_tiles)
+        if include_shared and self.shared_experts > 0:
+            base = len(routed_tiles)
+            sh_tiles = cdiv(self.M, block_m)
+            for s_idx in range(self.shared_experts):
+                ids.extend([base + s_idx] * sh_tiles)
+        return tuple(ids)
+
     @property
     def routed_only_tokens(self) -> int:
+        if self.expert_token_counts is not None:
+            return sum(self.expert_token_counts)
         return self.M * self.top_k
 
     @property
@@ -77,9 +211,23 @@ class ProblemSpec:
         return self.routed_only_tokens + self.shared_only_tokens
 
     @property
+    def input_rows(self) -> int:
+        """Down projection consumes a different intermediate for each assignment."""
+        return self.total_routed_tokens if self.moe_stage == "down_reduce" else self.M
+
+    @property
+    def output_elements(self) -> int:
+        if self.moe_stage == "down_reduce":
+            return self.M * self.N
+        columns = self.N // 2 if self.moe_stage == "gate_up_swiglu" else self.N
+        return self.total_routed_tokens * columns
+
+    @property
     def active_routed_experts(self) -> int:
         if self.num_experts <= 1:
             return 1
+        if self.expert_token_counts is not None or self.moe_routing != "uniform":
+            return len(self.resolve_routed_expert_tokens())
         return min(self.num_experts, self.routed_only_tokens)
 
     @property
@@ -88,15 +236,18 @@ class ProblemSpec:
 
     @property
     def avg_m_per_routed_expert(self) -> float:
-        return self.routed_only_tokens / self.active_routed_experts
+        return self.routed_only_tokens / max(1, self.active_routed_experts)
 
     @property
     def avg_m_per_active_expert(self) -> float:
-        return self.total_routed_tokens / self.active_experts
+        return self.total_routed_tokens / max(1, self.active_experts)
 
     @property
     def hottest_m_per_expert(self) -> float:
-        routed_hot = min(float(self.M), self.avg_m_per_routed_expert * self.load_imbalance)
+        if self.expert_token_counts is not None or self.moe_routing != "uniform":
+            routed_hot = float(max(self.resolve_routed_expert_tokens()))
+        else:
+            routed_hot = min(float(self.M), self.avg_m_per_routed_expert * self.load_imbalance)
         return max(routed_hot, float(self.M)) if self.shared_experts > 0 else routed_hot
 
     def to_dict(self) -> Dict[str, Any]:
@@ -111,21 +262,10 @@ class ProblemSpec:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ProblemSpec":
         valid_fields = {
-            "M",
-            "N",
-            "K",
-            "dtype",
-            "a_dtype",
-            "b_dtype",
-            "mfma_dtype",
-            "out_dtype",
-            "num_experts",
-            "top_k",
-            "shared_experts",
-            "load_imbalance",
-            "valu_ops_mk",
-            "valu_ops_nk",
-            "valu_ops_mn",
+            "M", "N", "K", "dtype", "a_dtype", "b_dtype", "mfma_dtype", "out_dtype",
+            "num_experts", "top_k", "shared_experts", "load_imbalance",
+            "moe_sorted", "moe_routing", "zipf_alpha", "expert_token_counts", "moe_stage",
+            "valu_ops_mk", "valu_ops_nk", "valu_ops_mn",
         }
         filtered = {k: v for k, v in data.items() if k in valid_fields}
         return cls(**filtered)
@@ -143,7 +283,7 @@ class KernelConfig:
     waves_k: int = 1       # In-WG wave Split-K (reduces K slices in LDS, zero HBM Split-K traffic)
     wgs_per_cu: int = 1
     num_stages: int = 2
-    k_unroll: int = 2
+    k_unroll: Optional[int] = None  # Deprecated manual LDS fragment override (1 or >=2).
     ksplit: int = 1
     pid_traversal: str = "xcd_chunked"
     group_size_m: int = 8  # Window height W in HipKittens Algorithm 1
@@ -167,7 +307,7 @@ class KernelConfig:
             ("waves_k", self.waves_k),
             ("wgs_per_cu", self.wgs_per_cu),
             ("num_stages", self.num_stages),
-            ("k_unroll", self.k_unroll),
+            ("k_unroll", self.k_unroll if self.k_unroll is not None else 1),
             ("ksplit", self.ksplit),
             ("group_size_m", self.group_size_m),
             ("chunk_size", self.chunk_size),

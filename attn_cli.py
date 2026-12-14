@@ -73,7 +73,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ana.add_argument("--waves-d", type=int, default=1)
     p_ana.add_argument("--wgs-per-cu", type=int, default=1)
     p_ana.add_argument("--num-stages", type=int, default=2)
-    p_ana.add_argument("--k-unroll", type=int, default=2)
+    p_ana.add_argument("--k-unroll", type=int, default=None,
+                       help="Deprecated: override automatic LDS fragment buffering (1=single, >=2=double where possible)")
     p_ana.add_argument("--split-kv", type=int, default=1, help="FlashDecoding KV split factor")
     p_ana.add_argument("--gqa-pack", choices=AttentionKernelConfig.VALID_GQA_PACK, default="auto")
     p_ana.add_argument("--q-in-lds", action="store_true", help="Keep Q in static LDS instead of pinning Q in VGPRs")

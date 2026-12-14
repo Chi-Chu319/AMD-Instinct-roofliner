@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from dataclasses import replace
+from typing import Any, Dict, List, Optional
 
 from analyzers.gemm.analyzer import analyze
 from analyzers.gemm.roofline import analyze_roofline
@@ -11,28 +12,9 @@ from optimizers.gemm_search_space import (
     generate_coarse_candidates,
     generate_refined_candidates,
 )
+from optimizers.ranking import compare_stages, pipeline_guidance, search
 from specs.loader import load_spec, resolve_problem_dtypes
-
-
-def _score_report(report: Dict[str, Any], problem_regime: str) -> float:
-    """Compute a unified optimization score (higher is better) from an analysis JSON report."""
-    summary = report["summary"]
-    if not summary["feasible"]:
-        return -1e9
-
-    est_tflops = float(summary["estimated_tflops"])
-    roof_eff = float(summary["roofline_efficiency"])
-    quant_eff = float(report["workgroup"]["cu_mapping"]["wave_quantization_efficiency"])
-    cu_util = float(report["workgroup"]["cu_mapping"]["cu_utilization"])
-    l2_hit = float(report["cache"]["l2"]["hit_rate"])
-    mfma_util = float(report["pipeline"]["scheduling"]["mfma_utilization"])
-    pad_eff = float(report["roofline"]["padding_efficiency"]["total"])
-
-    if problem_regime == "memory_bound":
-        bonus = 1.0 + 0.04 * l2_hit + 0.03 * cu_util + 0.02 * pad_eff + 0.02 * quant_eff
-    else:
-        bonus = 1.0 + 0.05 * mfma_util + 0.03 * l2_hit + 0.02 * quant_eff + 0.01 * roof_eff
-    return est_tflops * bonus
+from utils import cdiv
 
 
 def _format_ranked_pipes(ranked_pipes: List[Dict[str, Any]]) -> str:
@@ -46,7 +28,6 @@ def _build_rationale(report: Dict[str, Any]) -> str:
     summ = report["summary"]
     pipe = report["pipeline"]
     cache = report["cache"]
-    wg = report["workgroup"]
     reg = report["registers"]
 
     pipe_str = _format_ranked_pipes(pipe["ranked_pipes"])
@@ -63,7 +44,7 @@ def _build_rationale(report: Dict[str, Any]) -> str:
     return (
         f"Tile {cfg['block_m']}x{cfg['block_n']}x{cfg['block_k']} "
         f"({wave_str} waves, {cfg['wgs_per_cu']} WG/CU, "
-        f"lds={summ['resolved_lds_mode']}, stages={cfg['num_stages']}, unroll={cfg['k_unroll']}, "
+        f"lds={summ['resolved_lds_mode']}, stages={cfg['num_stages']}, fragments={reg['fragment_buffering']['selected_buffers']}, "
         f"ksplit={cfg['ksplit']}, {trav_str}"
         f"{', ping-pong' if cfg['ping_pong'] else ''}) -> "
         f"{summ['estimated_tflops']:.1f} TFLOPS ({summ['roofline_efficiency'] * 100:.1f}% roofline), "
@@ -89,7 +70,6 @@ def _derive_search_bounds(top_reports: List[Dict[str, Any]]) -> Dict[str, Any]:
         "wgs_per_cu": sorted({c["wgs_per_cu"] for c in cfgs}),
         "lds_mode": sorted({r["summary"]["resolved_lds_mode"] for r in top_reports}),
         "num_stages": sorted({c["num_stages"] for c in cfgs}),
-        "k_unroll": sorted({c["k_unroll"] for c in cfgs}),
         "ksplit": sorted({c["ksplit"] for c in cfgs}),
         "pid_traversal": sorted({c["pid_traversal"] for c in cfgs}),
         "window_m": sorted({c["group_size_m"] for c in cfgs}),
@@ -116,13 +96,12 @@ def _build_agent_guidance(step1: Dict[str, Any], top_reports: List[Dict[str, Any
         f"Sorted pipe balance: {_format_ranked_pipes(pipe['ranked_pipes'])} "
         f"(recommended schedule: {pipe['recommended_schedule_pattern']})."
     )
-    if regime == "memory_bound":
-        if cfg["ksplit"] > 1:
-            guidance.append(
-                f"Split-K={cfg['ksplit']} saturates CUs/HBM channels (CU util={wg['cu_mapping']['cu_utilization'] * 100:.0f}%)."
-            )
-        else:
-            guidance.append("Split-K=1 already saturates CUs without FP32 partial-reduction HBM overhead.")
+    guidance.append(pipeline_guidance(best))
+    if cfg["ksplit"] > 1:
+        guidance.append(f"Split-K={cfg['ksplit']} increases parallelism to {wg['grid']['total_wgs']} WGs "
+                        f"at an estimated {wg['splitk']['estimated_overhead_us']:.2f} us reduction cost.")
+    elif regime == "memory_bound":
+        guidance.append("Split-K=1 avoids partial-output traffic and the reduction launch.")
     guidance.append(
         f"Cache/XCD: '{cfg['pid_traversal']}' (W={cfg['group_size_m']}, C={cfg['chunk_size']}) -> "
         f"EffBW={cache['memory_hierarchy']['effective_bw_tb_per_sec']:.1f} TB/s "
@@ -189,47 +168,18 @@ def optimize(
 
     # Step 2 & 3: Regime-guided search consuming analysis JSON outputs
     coarse_configs = generate_coarse_candidates(problem, spec, regime)
-    coarse_scored: List[Tuple[float, KernelConfig, Dict[str, Any]]] = []
-    for cfg in coarse_configs:
-        rep = analyze(problem, cfg, hw_spec=spec)
-        if rep["summary"]["feasible"]:
-            coarse_scored.append((_score_report(rep, regime), cfg, rep))
-    coarse_scored.sort(key=lambda item: item[0], reverse=True)
-
-    seeds: List[KernelConfig] = []
-    seen_core = set()
-    for _, cfg, _ in coarse_scored:
-        key = (cfg.block_m, cfg.block_n, cfg.block_k, cfg.waves_m, cfg.waves_n, cfg.waves_k, cfg.wgs_per_cu, cfg.ksplit)
-        if key not in seen_core:
-            seen_core.add(key)
-            seeds.append(cfg)
-            if len(seeds) >= coarse_keep:
-                break
-
-    refined_scored: List[Tuple[float, Dict[str, Any]]] = []
-    a_bytes, b_bytes = dt["a_bytes"], dt["b_bytes"]
-    for seed in seeds:
-        for rcfg in generate_refined_candidates(seed, spec, a_bytes, b_bytes):
-            rep = analyze(problem, rcfg, hw_spec=spec)
-            if rep["summary"]["feasible"]:
-                refined_scored.append((_score_report(rep, regime), rep))
-    refined_scored.sort(key=lambda item: item[0], reverse=True)
-
-    # Step 4: Select Top-K diverse configurations
-    top_reports: List[Dict[str, Any]] = []
-    seen_div = set()
-    for _, rep in refined_scored:
-        c = rep["config"]
-        div_key = (
-            c["block_m"], c["block_n"], c["block_k"],
-            c["waves_m"], c["waves_n"], c["waves_k"], c["wgs_per_cu"], c["ksplit"],
-        )
-        if div_key in seen_div:
-            continue
-        seen_div.add(div_key)
-        top_reports.append(rep)
-        if len(top_reports) >= top_k:
-            break
+    top_reports, evaluated, feasible = search(
+        coarse_configs, lambda cfg: analyze(problem, cfg, hw_spec=spec),
+        lambda seed: generate_refined_candidates(seed, spec, dt["a_bytes"], dt["b_bytes"],
+                                                  cdiv(problem.K, seed.block_k * seed.ksplit)),
+        coarse_keep, top_k,
+    )
+    guidance = _build_agent_guidance(step1, top_reports)
+    if top_reports and top_reports[0]["workgroup"]["k_loop"]["num_k_iters"] > 1:
+        best = KernelConfig.from_dict(top_reports[0]["config"])
+        neighbor = replace(best, num_stages=1 if best.num_stages > 1 else 2)
+        guidance.append(compare_stages(top_reports[0], analyze(problem, neighbor, hw_spec=spec)))
+        evaluated += 1
 
     top_entries = [
         {
@@ -264,13 +214,13 @@ def optimize(
             "num_xcds": spec["num_xcds"],
         },
         "problem": problem.to_dict(),
-        "candidates_evaluated": len(coarse_configs) + len(refined_scored),
-        "feasible_coarse_candidates": len(coarse_scored),
+        "candidates_evaluated": evaluated,
+        "feasible_coarse_candidates": feasible,
         "step1_regime": step1,
         "step2_strategy": step2_strategy,
         "top_configs": top_entries,
         "search_space_guidance": _derive_search_bounds(top_reports),
-        "agent_guidance": _build_agent_guidance(step1, top_reports),
+        "agent_guidance": guidance,
     }
 
 

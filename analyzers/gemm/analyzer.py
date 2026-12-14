@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from analyzers.core.roofline import estimate_performance
 from analyzers.gemm.cache import analyze_cache
 from analyzers.gemm.lds import analyze_lds
 from analyzers.gemm.pipeline import analyze_pipeline
@@ -25,7 +26,7 @@ def analyze(
 
     roofline = analyze_roofline(problem, config, spec)
     workgroup = analyze_workgroup(problem, config, spec)
-    registers = analyze_registers(problem, config, spec)
+    registers = analyze_registers(problem, config, spec, workgroup["cu_mapping"]["active_wgs_per_cu"])
     lds = analyze_lds(problem, config, spec)
     cache = analyze_cache(problem, config, spec, wg_report=workgroup)
     pipeline = analyze_pipeline(problem, config, spec, lds, cache, registers, workgroup)
@@ -47,38 +48,27 @@ def analyze(
     )
 
     clock_ghz = float(spec["clock_ghz"])
-    rounds = int(workgroup["cu_mapping"]["dispatch_rounds"])
     k_iters = int(workgroup["k_loop"]["num_k_iters"])
-    eff_cyc_k = float(pipeline["scheduling"]["effective_cycles_per_cu_per_k_tile"])
     splitk_us = float(workgroup["splitk"]["estimated_overhead_us"])
     imbalance = float(workgroup["moe_load_imbalance"])
 
-    # Account for sustained clock / scheduler / epilogue efficiency smoothly (avoids flat clipping)
-    sustained_eff = float(spec.get("compute", {}).get("achievable_mfma_ratio", 0.85))
-    kernel_us = (rounds * k_iters * eff_cyc_k * imbalance) / (clock_ghz * 1e3 * sustained_eff)
-
-    # Physical VMEM transfer floor: compulsory HBM + HBM cache spills + L3 hits + L2 hits + C output write
-    hbm_bw = float(roofline["hardware_ceilings"]["hbm_achievable_bw_bytes_per_sec"])
-    c_write_us = (float(roofline["bytes"]["c_bytes"]) / hbm_bw) * 1e6
-    vmem_decomp_us = float(cache["vmem_decomposition"]["total_vmem_time_us"]) + c_write_us
-
-    peak_tflops = float(roofline["hardware_ceilings"]["peak_tflops"])
-    total_flops = float(roofline["total_flops"])
-
-    est_time_us = max(kernel_us, vmem_decomp_us) + splitk_us
-    est_tflops = (total_flops / (est_time_us * 1e-6)) / 1e12 if est_time_us > 0 else 0.0
-    ideal_tflops = float(roofline["ideal_roofline"]["roofline_tflops"])
-    roof_eff = min(1.0, est_tflops / ideal_tflops) if ideal_tflops > 0 else 0.0
-    peak_eff = min(1.0, est_tflops / peak_tflops) if peak_tflops > 0 else 0.0
+    timing = estimate_performance(roofline, cache, pipeline, k_iters * imbalance, clock_ghz,
+                                  roofline["bytes"]["c_bytes"], splitk_us)
+    compute_us = roofline["ideal_roofline"]["compute_time_us"]
+    main_us = max(timing["pipeline_time_us"], timing["transfer_time_us"], compute_us)
 
     if not feasible:
         bottleneck = "infeasible_resource_constraint"
+    elif splitk_us > main_us:
+        bottleneck = "splitk_reduction"
+    elif compute_us == main_us:
+        bottleneck = "peak_compute"
+    elif timing["transfer_time_us"] >= timing["pipeline_time_us"]:
+        bottleneck = "hbm_and_cache_bandwidth"
     elif workgroup["cu_mapping"]["cu_utilization"] < 0.75:
         bottleneck = "cu_underutilization"
-    elif roofline["padding_efficiency"]["total"] < 0.65:
+    elif pipeline["dominant_pipe"] == "mfma" and roofline["padding_efficiency"]["total"] < 0.65:
         bottleneck = "tile_padding_waste"
-    elif vmem_decomp_us >= kernel_us and roofline["problem_regime"] == "memory_bound":
-        bottleneck = "hbm_and_cache_bandwidth"
     else:
         bottleneck = f"pipeline_{pipeline['dominant_pipe']}"
 
@@ -108,12 +98,8 @@ def analyze(
             "resolved_lds_mode": lds["bypass"]["resolved_mode"],
             "occupancy_limiter": occ_limiter,
             "max_wgs_per_cu": max_wgs_cu,
-            "effective_waves_per_cu": min(config.wgs_per_cu, max_wgs_cu) * config.waves_per_wg,
-            "estimated_time_us": round(est_time_us, 3),
-            "estimated_tflops": round(est_tflops, 2),
-            "ideal_roofline_tflops": round(ideal_tflops, 2),
-            "roofline_efficiency": round(roof_eff, 4),
-            "peak_compute_efficiency": round(peak_eff, 4),
+            "effective_waves_per_cu": min(workgroup["cu_mapping"]["active_wgs_per_cu"], max_wgs_cu) * config.waves_per_wg,
+            **timing,
             "warnings_count": len(warnings),
             "warnings": warnings,
         },

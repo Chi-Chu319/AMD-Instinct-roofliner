@@ -1,24 +1,24 @@
 # Regime-Guided Multi-Factor Optimizer (`optimizers/`)
 
-`optimizers/` is strictly decoupled from `analyzers/`: it contains **no duplicated hardware math**. Instead, it generates candidate `KernelConfig`s, invokes `analysis.analyze(...)` to obtain structured JSON reports, and ranks feasible configurations using a 4-step workflow.
+The optimizer proposes candidates using inexpensive resource lower bounds. The analyzers are the authority on feasibility, pipe demand and resource allocation. The optimizer consumes their reports and does not simulate a specific kernel implementation.
 
 ## 4-Step Optimization Workflow
 
 1. **Step 1 — Regime Classification**:
    - Evaluates problem-level Arithmetic Intensity against the GPU's achievable HBM ridge point (`memory_bound`, `balanced`, `compute_bound`), along with MoE active-expert token counts and user-supplied hot-loop `valu_ops_(mk, nk, mn)`.
 2. **Step 2 — Memory-Bound Strategy** *(when memory-bound or CU-underutilized)*:
-   - Expands the **Split-K** search range (`1..16`) to saturate all CUs and HBM channels while penalizing FP32 partial-reduction traffic.
+   - Expands the **Split-K** search range (`1..16`) to increase grid coverage while accounting for partial-reduction traffic. Grid coverage is not evidence of HBM saturation.
    - Prioritizes small-padding tiles (`block_m` matched to `avg_m_per_active_expert` for MoE/skinny-M), XCD-chunked PID traversal, and L2/L3 hit rate.
 3. **Step 3 — Compute-Bound Strategy** *(when compute-bound or balanced)*:
    - Evaluates the 4-pipe cycle balance (**MFMA / VMEM / LDS / VALU**) from `analyzers/gemm/pipeline.py` (see [`analyzers/core/pipeline.md`](../analyzers/core/pipeline.md)).
-   - Identifies the dominant pipe and **which two pipes overlap to hide the others**, then tunes tile dimensions, `waves_m × waves_n`, `wgs_per_cu`, `num_stages`, `k_unroll`, and **2-wavegroup ping-pong** to maximize MFMA utilization while respecting VGPR/AGPR and LDS limits.
+   - Identifies the limiting pipe and explores tile dimensions, wave layout, occupancy, prefetch depth and eligible ping-pong schedules within register and LDS limits.
 4. **Step 4 — Diverse Top-K Selection & Agent Guidance**:
    - Returns JSON containing:
-     - `top_configs`: Top-K distinct Pareto configurations with full analysis JSON and concise rationales.
+      - `top_configs`: Highest-ranked distinct structures with full analysis JSON and concise rationales. This is not a Pareto frontier.
      - `search_space_guidance`: Narrowed hyperparameter ranges an AI agent can plug directly into an autotuner.
      - `agent_guidance`: Plain-English tuning recommendations and bottleneck diagnostics.
 
 ## Two-Phase Search for Speed
 
-- **Phase A (Coarse Sweep)**: Sweeps `(block_m, block_n, block_k, waves_m, waves_n, wgs_per_cu, ksplit)` with hardware-feasible pruning (MFMA divisibility, AGPR ≤ 256, single-stage LDS fit) and keeps the top 20 distinct core shapes.
-- **Phase B (Pipeline & Cache Refinement)**: Around those 20 core shapes, sweeps `num_stages`, `k_unroll`, `ping_pong`, `pid_traversal`, and `group_size_m` to find the true hardware-optimal schedule.
+- **Phase A (structural search)**: Check complete MFMA tuples, wave layout, accumulator capacity, grid, splits and occupancy at the minimum allocation (`num_stages=1`, single fragments, no ping-pong). Rank by `structural_tflops`: the slowest raw pipe per step, scaled by loop and grid work, with transfer and compute floors and any split reduction. This omits the scheduling penalties of a one-stage implementation. Keep up to `coarse_keep` seeds (default 20).
+- **Phase B (refinement)**: For each seed, compare useful `num_stages`, eligible `ping_pong`, and GEMM traversals or attention schedules. Both engines derive LDS fragment buffers automatically. Keep the best feasible refinement per seed; rank by `estimated_tflops` with locality, resource headroom and smaller allocations as tie-breakers, not extra throughput bonuses. Search is bounded and heuristic, not a guarantee of the fastest implementation.

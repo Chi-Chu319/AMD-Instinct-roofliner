@@ -8,25 +8,26 @@
     "num_xcds": 8,
     "simds_per_cu": 4,
     "clock_ghz": 2.4,
+    "native_mixed_mfma_dtypes": ["fp8", "fp6", "fp4"],
+    "max_threads_per_wg": 1024,
+    "reduction_launch_us": 3.0,
     "mem": {
         "type": "HBM3E",
         "capacity_gb": 288,
         "bandwidth_bytes_per_sec": 8000000000000,
-        "achievable_bw_ratio": 0.80,
         "miss_bw_ratio": 0.625,
-        "latency_ns": 500,
-        "latency_cycles": 1200
+        "vgpr_load_bytes_per_lane": 16,
+        "issue_cycles_per_wave": 4,
+        "latency_ns": 500
     },
     "cache": {
         "l1_bytes_per_cu": 32768,
         "l2_bytes_per_xcd": 4194304,
         "l2_bandwidth_bytes_per_sec": 28000000000000,
         "l2_latency_ns": 90,
-        "l2_latency_cycles": 216,
         "l3_bytes": 268435456,
         "l3_bandwidth_bytes_per_sec": 9500000000000,
         "l3_latency_ns": 300,
-        "l3_latency_cycles": 720,
         "cache_line_bytes": 128
     },
     "lds": {
@@ -57,9 +58,6 @@
         "exp_ops_per_cycle_per_cu": 32,
         "issue_cycles_per_wave": 4,
         "default_overhead_cycles_per_k_tile": 32
-    },
-    "compute": {
-        "achievable_mfma_ratio": 0.85
     },
     "dtypes": {
         "fp64": {

@@ -6,6 +6,7 @@ from typing import Any, Dict, Tuple
 
 from analyzers.core.dispatch_sim import simulate_gemm_dispatch
 from analyzers.core.remappers import resolve_gemm_wc
+from specs.loader import hbm_bandwidth
 from utils import cdiv
 
 
@@ -57,6 +58,7 @@ def compute_operand_cache_splits(
     l3_round_fit: float = 0.0,
     total_reused_compulsory_bytes: float = 0.0,
     l2_ws_xcd: float = 0.0,
+    extra_xcd_copy_bytes: float = 0.0,
 ) -> Tuple[float, float, float]:
     """Set-based L2 / L3 / HBM-spill split for one operand's duplicated bytes (zero magic constants).
 
@@ -73,26 +75,35 @@ def compute_operand_cache_splits(
     if dup_bytes <= 0.0:
         return 0.0, 0.0, 0.0
 
+    wg_vmem_bytes = compulsory_bytes + dup_bytes
     joint_comp = total_reused_compulsory_bytes if total_reused_compulsory_bytes > 0.0 else compulsory_bytes
     later_round_frac = (total_rounds - 1.0) / total_rounds if total_rounds > 1 else 0.0
 
-    l2_spatial_eff = min(1.0, spatial_l2 * l2_fit)
-    l2_carry_eff = (1.0 - l2_spatial_eff) * l2_carry * l2_round_fit * later_round_frac
+    # `spatial_l2 = 1 - u_xcd / slots` is the hit fraction on TOTAL WG fetches (`compulsory + dup`),
+    # capped at `dup_bytes` (the first fetch is always compulsory).
+    l2_spatial_bytes = min(dup_bytes, wg_vmem_bytes * min(1.0, spatial_l2 * l2_fit))
+    l2_carry_bytes = (dup_bytes - l2_spatial_bytes) * min(1.0, l2_carry * l2_round_fit * later_round_frac)
     if compulsory_bytes > 0.0 and (
         joint_comp <= l2_bytes_per_xcd or (compulsory_bytes + l2_ws_xcd) <= l2_bytes_per_xcd
     ):
-        l2_temporal = 1.0
+        l2_hit_bytes = dup_bytes
     else:
-        l2_temporal = 0.0
-    l2_hit_rate = min(1.0, max(l2_spatial_eff + l2_carry_eff, l2_temporal))
-    l2_hit_bytes = dup_bytes * l2_hit_rate
+        l2_hit_bytes = min(dup_bytes, l2_spatial_bytes + l2_carry_bytes)
 
-    l3_spatial_eff = min(1.0, spatial_l3 * l3_wave_fit)
-    l3_carry_eff = (1.0 - l3_spatial_eff) * l3_carry * l3_round_fit * later_round_frac
-    l3_temporal = 1.0 if (compulsory_bytes > 0.0 and joint_comp <= l3_bytes) else 0.0
-    l3_cond_rate = min(1.0, max(l3_spatial_eff + l3_carry_eff, l3_temporal))
-    l3_hit_bytes = (dup_bytes - l2_hit_bytes) * l3_cond_rate
-    hbm_spill_bytes = dup_bytes - l2_hit_bytes - l3_hit_bytes
+    # A data set fitting in L2 does not remove the first miss in each private slice.
+    l2_hit_bytes = min(l2_hit_bytes, max(0.0, dup_bytes - extra_xcd_copy_bytes))
+    # `spatial_l3 = 1 - u_chip / sum_u_xcd` is the hit fraction on TOTAL L2 misses (`compulsory + rem_dup`),
+    # capped at `rem_dup = dup_bytes - l2_hit_bytes`.
+    rem_dup = dup_bytes - l2_hit_bytes
+    l2_miss_total = compulsory_bytes + rem_dup
+    l3_spatial_bytes = min(rem_dup, l2_miss_total * min(1.0, spatial_l3 * l3_wave_fit))
+    l3_carry_bytes = (rem_dup - l3_spatial_bytes) * min(1.0, l3_carry * l3_round_fit * later_round_frac)
+    if compulsory_bytes > 0.0 and joint_comp <= l3_bytes:
+        l3_hit_bytes = rem_dup
+    else:
+        l3_hit_bytes = min(rem_dup, l3_spatial_bytes + l3_carry_bytes)
+
+    hbm_spill_bytes = rem_dup - l3_hit_bytes
     return l2_hit_bytes, l3_hit_bytes, hbm_spill_bytes
 
 
@@ -107,9 +118,8 @@ def compute_additive_vmem_time(
     cache = hw_spec["cache"]
     l2_bw = float(cache["l2_bandwidth_bytes_per_sec"])
     l3_bw = float(cache["l3_bandwidth_bytes_per_sec"])
-    hbm_peak = float(hw_spec["mem"]["bandwidth_bytes_per_sec"])
-    hbm_bw = hbm_peak * float(hw_spec["mem"].get("achievable_bw_ratio", 0.80))
-    hbm_miss_bw = hbm_peak * float(hw_spec["mem"].get("miss_bw_ratio", 0.625))
+    hbm_bw = hbm_bandwidth(hw_spec)
+    hbm_miss_bw = hbm_bw * float(hw_spec["mem"].get("miss_bw_ratio", 1.0))
 
     l2_lat = float(cache["l2_latency_cycles"])
     l3_lat = float(cache["l3_latency_cycles"])
@@ -141,11 +151,11 @@ def compute_additive_vmem_time(
             "l2_hit_bytes": round(l2_hit_bytes, 1),
             "l3_hit_bytes": round(l3_hit_bytes, 1),
             "hbm_spill_bytes": round(hbm_spill_bytes, 1),
-            "compulsory_hbm_time_us": round(t_comp_us, 3),
-            "hbm_spill_miss_time_us": round(t_spill_us, 3),
-            "l3_hit_time_us": round(t_l3_us, 3),
-            "l2_hit_time_us": round(t_l2_us, 3),
-            "total_vmem_time_us": round(total_us, 3),
+            "compulsory_hbm_time_us": t_comp_us,
+            "hbm_spill_miss_time_us": t_spill_us,
+            "l3_hit_time_us": t_l3_us,
+            "l2_hit_time_us": t_l2_us,
+            "total_vmem_time_us": total_us,
         },
         "memory_hierarchy": {
             "frac_l2": round(frac_l2, 4),
@@ -168,13 +178,15 @@ def compute_littles_law_hiding(
     vmem_lat_cyc: float,
     tile_vmem_bytes_1wg: float,
     cu_bytes_per_cyc: float,
+    loop_iterations: int | None = None,
 ) -> Dict[str, Any]:
     """Compute Little's Law in-flight VMEM hiding from occupancy x prefetch depth."""
     cyc_per_wg = dom_cyc / max(1, wgs_per_cu)
-    in_flight_slots = max(0, wgs_per_cu * num_stages - 1)
+    useful_stages = min(num_stages, loop_iterations) if loop_iterations is not None else num_stages
+    in_flight_slots = max(0, wgs_per_cu * useful_stages - 1)
     hidden_vmem_cyc = in_flight_slots * cyc_per_wg
-    min_stages_floor = 1 if wgs_per_cu >= 2 else 2
-    rec_stages = max(min_stages_floor, cdiv(vmem_lat_cyc + cyc_per_wg, max(1.0, wgs_per_cu * cyc_per_wg)))
+    required = max(1, cdiv(vmem_lat_cyc + cyc_per_wg, max(1.0, wgs_per_cu * cyc_per_wg)))
+    rec_stages = min(required, loop_iterations) if loop_iterations is not None else required
     vmem_hidden = hidden_vmem_cyc >= vmem_lat_cyc
     unhidden_ratio = (
         0.0 if vmem_hidden else max(0.0, (vmem_lat_cyc - hidden_vmem_cyc) / max(1.0, dom_cyc))
@@ -185,6 +197,9 @@ def compute_littles_law_hiding(
         "bdp_required_bytes_per_cu": round(cu_bytes_per_cyc * vmem_lat_cyc, 1),
         "hidden_vmem_cycles": round(hidden_vmem_cyc, 1),
         "recommended_num_stages": rec_stages,
+        "required_num_stages": required,
+        "useful_num_stages": useful_stages,
+        "loop_limited": required > rec_stages,
         "vmem_latency_hidden": vmem_hidden,
         "unhidden_ratio": unhidden_ratio,
     }

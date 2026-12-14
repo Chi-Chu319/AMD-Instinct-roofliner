@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from analyzers.core.mfma import select_mfma_shape
+from analyzers.core.mfma import fragment_plan, select_mfma_shape
 from analyzers.gemm.types import KernelConfig, ProblemSpec
 from specs.loader import resolve_problem_dtypes
 from utils import align_up, cdiv
@@ -14,6 +14,7 @@ def analyze_registers(
     problem: ProblemSpec,
     config: KernelConfig,
     hw_spec: Dict[str, Any],
+    active_wgs: int | None = None,
 ) -> Dict[str, Any]:
     """Model CDNA3/CDNA4 AGPR accumulators, operand/staging VGPRs, and occupancy."""
     dt = resolve_problem_dtypes(problem, hw_spec)
@@ -42,18 +43,22 @@ def analyze_registers(
     agprs = align_up(cdiv(wave_m * wave_n * acc_bytes, bytes_per_reg), gran)
 
     # Operand VGPRs:
-    # - When an operand uses LDS, VGPRs hold MFMA K-slices (double-buffered if k_unroll >= 2)
+    # - When an operand uses LDS, start with a single MFMA K-slice
     #   sized at max(input_bytes, mfma_bytes) for quant/dequant peak pressure.
     # - When an operand BYPASSES LDS (e.g., B in lds_mode='a_only' or 'none'), its multi-stage
     #   prefetch queue (`num_stages`) lives directly in VGPRs!
     a_lds, b_lds, _ = config.resolve_lds_operands()
-    # Only double-buffer MFMA K-slices when wave_k contains > 1 MFMA K-step
-    reg_bufs = 2 if (config.k_unroll >= 2 and wave_k > mfma["k"]) else 1
-    a_reg_bytes = max(a_bytes, mfma_bytes)
-    b_reg_bytes = max(b_bytes, mfma_bytes)
+    # Only double-buffer MFMA K-slices when wave_k contains > 1 MFMA K-step.
+    # Under CDNA4 native mixed f8f6f4 (e.g. fp8 x mxfp4), compact operands stay packed in VGPRs!
+    if dt.get("native_mixed_mfma", False):
+        a_reg_bytes = a_bytes
+        b_reg_bytes = b_bytes
+    else:
+        a_reg_bytes = max(a_bytes, mfma_bytes)
+        b_reg_bytes = max(b_bytes, mfma_bytes)
 
     if a_lds:
-        a_vgprs = cdiv(wave_m * mfma["k"] * a_reg_bytes, bytes_per_reg) * reg_bufs
+        a_vgprs = cdiv(wave_m * mfma["k"] * a_reg_bytes, bytes_per_reg)
     else:
         a_vgprs = (
             cdiv(wave_m * wave_k * a_bytes, bytes_per_reg) * max(0, config.num_stages - 1)
@@ -61,7 +66,7 @@ def analyze_registers(
         )
 
     if b_lds:
-        b_vgprs = cdiv(wave_n * mfma["k"] * b_reg_bytes, bytes_per_reg) * reg_bufs
+        b_vgprs = cdiv(wave_n * mfma["k"] * b_reg_bytes, bytes_per_reg)
     else:
         b_vgprs = (
             cdiv(wave_n * wave_k * b_bytes, bytes_per_reg) * max(0, config.num_stages - 1)
@@ -79,6 +84,18 @@ def analyze_registers(
         )
         staging_vgprs = cdiv(lds_stage_bytes / config.waves_per_wg, bytes_per_reg)
 
+    fragment_regs = (a_vgprs if a_lds else 0) + (b_vgprs if b_lds else 0)
+    step_cycles = (wave_m / mfma["m"]) * (wave_n / mfma["n"]) * mfma["cycles"]
+    plan = fragment_plan(
+        hw_spec, waves_wg=config.waves_per_wg, wgs_cu=config.wgs_per_cu, agprs=agprs,
+        single_vgprs=a_vgprs + b_vgprs + staging_vgprs,
+        operands={"ab": (wave_k / mfma["k"], step_cycles, fragment_regs)},
+        override=config.k_unroll, active_wgs=active_wgs,
+    )
+    if a_lds:
+        a_vgprs *= plan["selected_buffers"]
+    if b_lds:
+        b_vgprs *= plan["selected_buffers"]
     vgprs = align_up(a_vgprs + b_vgprs + staging_vgprs, gran)
 
     total_regs = (vgprs + agprs) if unified_pool else max(vgprs, agprs)
@@ -94,8 +111,7 @@ def analyze_registers(
     warnings: List[str] = []
     if not mfma_ok:
         warnings.append(
-            f"Wave tile ({wave_m}x{wave_n}x{wave_k}) not divisible by "
-            f"MFMA {mfma['m']}x{mfma['n']}x{mfma['k']}."
+            f"No supported MFMA (requested M={config.mfma_m}) divides wave tile ({wave_m}x{wave_n}x{wave_k})."
         )
     if agpr_spill:
         warnings.append(f"AGPR overflow: {agprs} > {max_agpr}/wave.")
@@ -117,6 +133,7 @@ def analyze_registers(
         "feasible": feasible,
         "mfma_shape": mfma,
         "mfma_divisible": mfma_ok,
+        "fragment_buffering": plan,
         "uses_direct_to_lds": d2lds,
         "prefetch_in_vgpr": {"a": not a_lds, "b": not b_lds, "num_stages": config.num_stages},
         "per_wave": {

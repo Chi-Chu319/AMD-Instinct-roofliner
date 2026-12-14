@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from analyzers.attention.types import AttentionKernelConfig, AttentionProblemSpec
-from analyzers.core.mfma import select_mfma_shape
+from analyzers.core.mfma import fragment_plan, select_mfma_shape
 from specs.loader import resolve_attention_dtypes
 from utils import align_up, cdiv
 
@@ -14,6 +14,7 @@ def analyze_attention_registers(
     problem: AttentionProblemSpec,
     config: AttentionKernelConfig,
     hw_spec: Dict[str, Any],
+    active_wgs: int | None = None,
 ) -> Dict[str, Any]:
     """Model CDNA3/CDNA4 Attention register file pressure and occupancy cap."""
     dt = resolve_attention_dtypes(problem, hw_spec)
@@ -47,12 +48,10 @@ def analyze_attention_registers(
 
     # 3. Q tile VGPRs (pinned across KV loop if q_in_vgpr, else MFMA K-slice from LDS)
     q_reg_b = max(q_b, mfma_b) if q_b > 0 else mfma_b
-    qk_bufs = 2 if (config.k_unroll >= 2 and problem.head_dim > mfma_qk["k"]) else 1
-    pv_bufs = 2 if (config.k_unroll >= 2 and wave_n > mfma_pv["k"]) else 1
     q_vgprs = (
         cdiv(wave_m * problem.head_dim * q_reg_b, b_per_reg)
         if config.q_in_vgpr
-        else cdiv(wave_m * mfma_qk["k"] * q_reg_b, b_per_reg) * qk_bufs
+        else cdiv(wave_m * mfma_qk["k"] * q_reg_b, b_per_reg)
     )
 
     # 4. K & V operand/prefetch VGPRs (V == 0 when v_dtype == 'none')
@@ -61,7 +60,7 @@ def analyze_attention_registers(
     if k_b == 0.0:
         k_vgprs = 0
     elif k_lds:
-        k_vgprs = cdiv(wave_n * mfma_qk["k"] * max(k_b, mfma_b), b_per_reg) * qk_bufs
+        k_vgprs = cdiv(wave_n * mfma_qk["k"] * max(k_b, mfma_b), b_per_reg)
     else:
         k_vgprs = (
             cdiv(wave_n * problem.head_dim * k_b, b_per_reg) * max(0, config.num_stages - 1)
@@ -71,7 +70,7 @@ def analyze_attention_registers(
     if v_b == 0.0:
         v_vgprs = 0
     elif v_lds:
-        v_vgprs = cdiv(wave_d * mfma_pv["k"] * max(v_b, mfma_b), b_per_reg) * pv_bufs
+        v_vgprs = cdiv(wave_d * mfma_pv["k"] * max(v_b, mfma_b), b_per_reg)
     else:
         v_vgprs = (
             cdiv(wave_n * wave_d * v_b, b_per_reg) * max(0, config.num_stages - 1)
@@ -87,6 +86,23 @@ def analyze_attention_registers(
 
     # 5. L (FP32 row normalizer / logsumexp): 1 FP32 per M-tile per lane in MFMA layout
     l_vgprs = cdiv(wave_m, mfma_qk["m"])
+    q_lds = not config.q_in_vgpr and q_b > 0
+    qk_regs = (q_vgprs if q_lds else 0) + (k_vgprs if k_lds else 0)
+    qk_step = (wave_m / mfma_qk["m"]) * (wave_n / mfma_qk["n"]) * mfma_qk["cycles"]
+    pv_step = (wave_m / mfma_pv["m"]) * (wave_d / mfma_pv["n"]) * mfma_pv["cycles"]
+    plan = fragment_plan(
+        hw_spec, waves_wg=config.waves_per_wg, wgs_cu=config.wgs_per_cu, agprs=o_agprs,
+        single_vgprs=s_vgprs + q_vgprs + k_vgprs + v_vgprs + l_vgprs + staging_vgprs,
+        operands={"qk": (problem.head_dim / mfma_qk["k"], qk_step, qk_regs),
+                  "pv": (wave_n / mfma_pv["k"], pv_step, v_vgprs if v_lds else 0)},
+        override=config.k_unroll, active_wgs=active_wgs,
+    )
+    if q_lds:
+        q_vgprs *= plan["buffers_per_product"]["qk"]
+    if k_lds:
+        k_vgprs *= plan["buffers_per_product"]["qk"]
+    if v_lds:
+        v_vgprs *= plan["buffers_per_product"]["pv"]
     vgprs = align_up(s_vgprs + q_vgprs + k_vgprs + v_vgprs + l_vgprs + staging_vgprs, gran)
     total_regs = (vgprs + o_agprs) if unified_pool else max(vgprs, o_agprs)
 
@@ -100,9 +116,9 @@ def analyze_attention_registers(
 
     warnings: List[str] = []
     if not ok_qk:
-        warnings.append(f"QK tile ({wave_m}x{wave_n}x{problem.head_dim}) not divisible by MFMA {mfma_qk['m']}x{mfma_qk['n']}x{mfma_qk['k']}.")
+        warnings.append(f"No supported MFMA (requested M={config.mfma_m}) divides QK tile ({wave_m}x{wave_n}x{problem.head_dim}).")
     if not ok_pv:
-        warnings.append(f"PV tile ({wave_m}x{wave_d}x{wave_n}) not divisible by MFMA {mfma_pv['m']}x{mfma_pv['n']}x{mfma_pv['k']}.")
+        warnings.append(f"No supported MFMA (requested M={config.mfma_m}) divides PV tile ({wave_m}x{wave_d}x{wave_n}).")
     if agpr_spill:
         warnings.append(f"O acc AGPR overflow: {o_agprs} > {max_agpr}/wave (try higher waves_m or waves_d).")
     if vgpr_spill:
@@ -123,6 +139,7 @@ def analyze_attention_registers(
         "mfma_qk": mfma_qk,
         "mfma_pv": mfma_pv,
         "mfma_divisible": mfma_ok,
+        "fragment_buffering": plan,
         "uses_direct_to_lds": d2lds,
         "q_in_vgpr": config.q_in_vgpr,
         "per_wave": {

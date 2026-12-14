@@ -18,7 +18,9 @@ This module models the CDNA3 (`gfx942`) and CDNA4 (`gfx950`) register file at th
    - Example: $256 \times 256$ tile with $2\times 2 = 4$ waves/WG → each wave owns $128 \times 128$ FP32 accumulators = **256 AGPRs** (hits the per-wave cap!).
 
 2. **A & B Operand VGPRs**:
-   - Each wave holds operand fragments for the MFMA instruction's $K$-slice (`mfma.k`), sized at **`max(a_bytes, mfma_bytes)`** for A and **`max(b_bytes, mfma_bytes)`** for B (covering peak register usage for both in-kernel dequantization and in-kernel quantization), multiplied by `2` when register double-buffering (`k_unroll >= 2`) overlaps LDS loads with MFMA execution.
+   - For LDS inputs each wave holds fragments of size `mfma.k`. A bypassed input instead holds its current wave tile plus `num_stages - 1` prefetched storage tiles. Conversions use the wider of storage and compute sizes for active fragments; native mixed operands stay packed.
+   - Automatic fragment buffering only considers LDS inputs with another MFMA step in the same reduction. The exposure heuristic compares LDS latency to a quarter of the MFMA work per step across resident SIMD batches. A second buffer must fit both the per-wave VGPR limit and per-SIMD budget at target residency. Attention checks QK and PV eligibility separately. Neither choice doubles accumulators.
+   - `registers.fragment_buffering` reports aligned VGPR costs and the selected buffers. The optional legacy `k_unroll` input forces single (`1`) or requests double (`>=2`) for eligible inputs; an explicit request may make a tile infeasible. It does not change the number of outer K iterations.
 
 3. **Global-to-LDS Staging VGPRs**:
    - **Without `direct_to_lds`**: VMEM loads land in VGPRs before `ds_write`, adding $`\lceil \frac{(B_M + B_N) B_K b_{\text{in}}}{256 \cdot W} \rceil`$ VGPRs per wave — often causing register spills for large tiles.
@@ -35,7 +37,7 @@ This module models the CDNA3 (`gfx942`) and CDNA4 (`gfx950`) register file at th
 ## Tuning Guidance for Agents
 
 - **AGPR overflow (>256)** → Increase `waves_m × waves_n` (e.g., from `2×2` to `2×4` or `4×2`) or shrink `block_m × block_n`.
-- **VGPR spill or low occupancy** → Enable `direct_to_lds`, reduce `k_unroll` from `2` to `1`, or shrink `block_k`.
+- **VGPR spill or low occupancy** → Check staging VGPRs and bypass queues. Try `direct_to_lds`, fewer global stages or smaller operand tiles.
 - **Target occupancy rule of thumb**:
   - Compute-bound large tiles ($256 \times 256$): 1 WG/CU × 8 waves/WG (2 waves/SIMD → ≤256 total regs/wave) is often optimal with ping-pong.
   - Memory-bound / smaller tiles ($128 \times 128$ or $64 \times 128$): 2–4 WGs/CU (128–170 total regs/wave) helps hide HBM latency.

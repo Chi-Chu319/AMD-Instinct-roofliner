@@ -27,11 +27,12 @@ def render_attention_analysis(report: Dict[str, Any]) -> str:
     cm, pw, cap = wg["cu_mapping"], reg["per_wave"], lds["capacity"]
     mh, vd = cache["memory_hierarchy"], cache["vmem_decomposition"]
     cyc, vb, valb = pipe["cycles_per_cu_per_kv_step"], pipe["vmem_breakdown"], pipe["valu_breakdown"]
+    fragments = reg["fragment_buffering"]["buffers_per_product"]
 
     lines: List[str] = [
         f"=== Attention Forward Roofline Analysis ({arch['name']} / {arch['sku']}, {arch['arch_family']}) ===",
         f"Workload : B={prob['batch']}, Hq={prob['num_q_heads']}, Hkv={prob['num_kv_heads']} (GQA={prob['gqa_ratio']}x), Sq={prob['seqlen_q']}, Skv={prob['seqlen_kv']}, D={prob['head_dim']}, causal={prob['causal']} | {dtype_str}",
-        f"Config   : BM={cfg['block_m']}xBN={cfg['block_n']}, waves={cfg['waves_m']}x{cfg['waves_n']}x{cfg['waves_d']} ({cfg['waves_per_wg']}/WG), WGs/CU={cfg['wgs_per_cu']}, lds={summ['resolved_lds_mode']}, q_vgpr={cfg['q_in_vgpr']}, stages={cfg['num_stages']}, split_kv={cfg['split_kv']}, sched={cfg['causal_schedule']}{', ping-pong' if cfg['ping_pong'] else ''}",
+        f"Config   : BM={cfg['block_m']}xBN={cfg['block_n']}, waves={cfg['waves_m']}x{cfg['waves_n']}x{cfg['waves_d']} ({cfg['waves_per_wg']}/WG), WGs/CU={cfg['wgs_per_cu']}, lds={summ['resolved_lds_mode']}, q_vgpr={cfg['q_in_vgpr']}, stages={cfg['num_stages']}, fragment_buffers(QK/PV)={fragments['qk']}/{fragments['pv']}, split_kv={cfg['split_kv']}, sched={cfg['causal_schedule']}{', ping-pong' if cfg['ping_pong'] else ''}",
         sep,
         f"Summary  : feasible={summ['feasible']} | regime={summ['problem_regime']} | bottleneck={summ['primary_bottleneck']}",
         f"Perf     : {summ['estimated_tflops']:.2f} TFLOPS ({summ['roofline_efficiency'] * 100:.1f}% of {summ['ideal_roofline_tflops']:.2f} TFLOPS roofline, {summ['peak_compute_efficiency'] * 100:.1f}% peak) | {summ['estimated_time_us']:.2f} us",
@@ -67,7 +68,7 @@ def render_attention_optimization(result: Dict[str, Any]) -> str:
         f"Workload : B={prob['batch']}, Hq={prob['num_q_heads']}, Hkv={prob['num_kv_heads']} (GQA={prob['gqa_ratio']}x), Sq={prob['seqlen_q']}, Skv={prob['seqlen_kv']}, D={prob['head_dim']}, causal={prob['causal']} | Q={s1['q_dtype']}, K={s1['k_dtype']}, V={s1['v_dtype']} -> MFMA={s1['mfma_dtype']}",
         f"Evaluated: {result['candidates_evaluated']} configs ({result['feasible_coarse_candidates']} feasible coarse)",
         sep,
-        f"Step 1 (Regime)   : {s1['problem_regime']} | AI={s1['problem_ai']} vs HBM ridge={s1['ridge_hbm_achievable']} FLOPs/B | Ideal={s1['ideal_roofline_tflops']} TFLOPS ({s1['ideal_roofline_time_us']} us)",
+        f"Step 1 (Regime)   : {s1['problem_regime']} | AI={s1['problem_ai']} vs HBM ridge={s1['ridge_hbm_achievable']} FLOPs/B | Ideal={s1['ideal_roofline_tflops']:.2f} TFLOPS ({s1['ideal_roofline_time_us']:.3f} us)",
         f"Step 2 (Strategy) : focus={s2['focus']} | split_kv={s2['best_split_kv']}, sched={s2['best_causal_schedule']}, lds={s2['best_resolved_lds_mode']}, pattern={s2['best_schedule_pattern']}",
         "-" * 72,
         "Top Configurations:",

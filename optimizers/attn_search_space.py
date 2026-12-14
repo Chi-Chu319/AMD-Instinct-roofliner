@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Dict, List, Tuple
 
 from analyzers.attention.roofline import resolve_gqa_pack_heads
 from analyzers.attention.types import AttentionKernelConfig, AttentionProblemSpec
-from specs.loader import resolve_attention_dtypes
+from analyzers.core.mfma import select_mfma_shape
+from specs.loader import max_waves_per_wg, resolve_attention_dtypes
 from utils import cdiv
 
 
@@ -26,7 +28,7 @@ def _candidate_block_n(skv: int, min_n: int, min_k: int) -> List[int]:
 
 
 def _candidate_waves(
-    bm: int, bn: int, d: int, min_m: int, min_n: int, min_k: int, acc_b: float, max_agpr: int
+    bm: int, bn: int, d: int, dtype_spec: Dict[str, Any], acc_b: float, max_acc_bytes: int, max_waves: int
 ) -> List[Tuple[int, int, int]]:
     splits = [
         (1, 1, 1), (1, 2, 1), (1, 4, 1), (1, 1, 2), (1, 1, 4), (1, 2, 2),
@@ -36,18 +38,16 @@ def _candidate_waves(
     valid: List[Tuple[int, int, int]] = []
     for wm, wn, wd in splits:
         waves = wm * wn * wd
-        if waves < 2 or waves > 16:
+        if waves < 2 or waves > max_waves:
             continue
         if bm % wm != 0 or bn % wn != 0 or d % wd != 0:
             continue
         wave_m, wave_n, wave_d = bm // wm, bn // wn, d // wd
-        if wave_m < min_m or wave_m % min_m != 0:
+        if not select_mfma_shape(dtype_spec, wave_m, wave_n, d)[1]:
             continue
-        if wave_n < max(min_n, min_k) or wave_n % min_n != 0 or wave_n % min_k != 0:
+        if not select_mfma_shape(dtype_spec, wave_m, wave_d, wave_n)[1]:
             continue
-        if wave_d < min_n or wave_d % min_n != 0:
-            continue
-        if cdiv(wave_m * wave_d * acc_b, 256) <= max_agpr:
+        if wave_m * wave_d * acc_b <= max_acc_bytes:
             valid.append((wm, wn, wd))
     return valid
 
@@ -82,19 +82,21 @@ def generate_attention_coarse_candidates(
     lds_size = int(hw_spec["lds"]["size_bytes"])
     reg = hw_spec["registers"]
     max_agpr = int(reg["max_agpr_per_wave"])
+    bytes_per_reg = hw_spec["wavefront_size"] * 4
     max_wgs_hw = int(reg["max_wgs_per_cu"])
     max_waves_cu = int(reg["max_waves_per_simd"]) * int(hw_spec["simds_per_cu"])
     num_cus = int(hw_spec["num_cus"])
     d2lds = bool(hw_spec["lds"].get("supports_direct_to_lds", False))
 
     bms = _candidate_block_m(problem, min_m)
-    bns = _candidate_block_n(problem.seqlen_kv, min_n, min_k)
+    bns = sorted(set(_candidate_block_n(problem.seqlen_kv, min_n, min_k)) | {s["k"] for s in mfma_list if s["k"] >= min_n})
     q_pin_opts = [True, False] if problem.head_dim >= 256 else [True]
 
     configs: List[AttentionKernelConfig] = []
     for bm in bms:
         for bn in bns:
-            splits = _candidate_waves(bm, bn, problem.head_dim, min_m, min_n, min_k, acc_b, max_agpr)
+            splits = _candidate_waves(bm, bn, problem.head_dim, dt["mfma_spec"], acc_b,
+                                      max_agpr * bytes_per_reg, max_waves_per_wg(hw_spec))
             if not splits:
                 continue
             skvs = _candidate_split_kv(problem, bm, bn, num_cus, problem_regime)
@@ -107,23 +109,20 @@ def generate_attention_coarse_candidates(
                     if min_lds > lds_size:
                         continue
                     max_by_lds = int(lds_size // min_lds) if min_lds > 0 else max_wgs_hw
-                    agpr_lb = cdiv((bm // wm) * (problem.head_dim // wd) * acc_b, 256)
-                    max_by_regs = (int(hw_spec["simds_per_cu"]) * (int(reg["vgpr_per_simd"]) // max(1, agpr_lb + 36))) // waves
+                    agpr_lb = cdiv((bm // wm) * (problem.head_dim // wd) * acc_b, bytes_per_reg)
+                    max_by_regs = (int(hw_spec["simds_per_cu"]) * (int(reg["vgpr_per_simd"]) // agpr_lb)) // waves
                     max_wgs = min(max_wgs_hw, max_waves_cu // waves, max_by_lds, max_by_regs)
-                    wgs_opts = [w for w in (1, 2, 4, 8) if w <= max(1, max_wgs)]
+                    wgs_opts = [w for w in (1, 2, 4, 8) if w <= max_wgs]
                     for wgs_cu in wgs_opts:
-                        max_st = int((lds_size // wgs_cu - q_lds) // kv_stage) if kv_stage > 0 else 4
-                        if max_st < 1:
-                            continue
                         for skv in skvs:
                             configs.append(
                                 AttentionKernelConfig(
                                     block_m=bm, block_n=bn, waves_m=wm, waves_n=wn, waves_d=wd,
-                                    wgs_per_cu=wgs_cu, num_stages=min(2, max_st),
-                                    k_unroll=2 if waves <= 8 else 1, split_kv=skv,
+                                    wgs_per_cu=wgs_cu, num_stages=1,
+                                    k_unroll=1, split_kv=skv,
                                     gqa_pack="auto", q_in_vgpr=q_pin,
                                     causal_schedule="xcd_head_balanced", lds_mode="auto",
-                                    direct_to_lds=d2lds, lds_swizzle=True, ping_pong=(waves >= 8),
+                                    direct_to_lds=d2lds, lds_swizzle=True, ping_pong=False,
                                 )
                             )
     return configs
@@ -151,20 +150,10 @@ def generate_attention_refined_candidates(
     pp_opts = [False, True] if base.waves_per_wg >= 8 else [False]
     sched_opts = ["xcd_head_balanced", "zig_zag", "naive"] if problem.causal else ["xcd_head_balanced"]
 
-    refined: List[AttentionKernelConfig] = []
-    for st in stage_opts:
-        for ku in (1, 2):
-            for pp in pp_opts:
-                for sched in sched_opts:
-                    refined.append(
-                        AttentionKernelConfig(
-                            block_m=base.block_m, block_n=base.block_n,
-                            waves_m=base.waves_m, waves_n=base.waves_n, waves_d=base.waves_d,
-                            wgs_per_cu=base.wgs_per_cu, num_stages=st, k_unroll=ku,
-                            split_kv=base.split_kv, gqa_pack=base.gqa_pack, q_in_vgpr=base.q_in_vgpr,
-                            causal_schedule=sched, lds_mode=base.lds_mode,
-                            direct_to_lds=base.direct_to_lds, lds_swizzle=True, ping_pong=pp,
-                        )
-                    )
-    return refined
+    iterations = cdiv(problem.seqlen_kv, base.block_n * base.split_kv)
+    return [
+        replace(base, num_stages=st, k_unroll=None, ping_pong=pp, causal_schedule=sched)
+        for st in stage_opts if st <= iterations
+        for pp in pp_opts for sched in sched_opts
+    ]
 

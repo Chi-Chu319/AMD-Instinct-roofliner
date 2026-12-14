@@ -19,14 +19,14 @@ This module analyzes how workgroups (WGs / PIDs) map onto CUs and XCDs, how wave
 - **Divisibility**: `B_M / waves_m` and `B_N / waves_n` must be multiples of the MFMA instruction's `m` and `n` (typically 16 or 32).
 
 ### 3. Wave Quantization (Tail Effect)
-If the GPU can run $S = \text{CUs} \times (\text{WGs/CU})$ workgroups concurrently, dispatching $W$ workgroups takes $R = \lceil W / S \rceil$ rounds:
+Requested occupancy limits resource feasibility. Execution uses at most `ceil(total_wgs / num_cus)` WGs per CU, with a separate final round if it is smaller. Grid quantization measures unused slots in the last layer of WGs across $C$ CUs, not unused residency capacity:
 
 ```math
-\eta_{\text{quant}} = \frac{W}{R \cdot S}
+\eta_{\text{quant}} = \frac{W}{\lceil W/C \rceil \cdot C}
 ```
 
 - On `gfx950` (256 CUs, 1 WG/CU): 256 WGs → **100%**, 257 WGs → **50.2%**!
-- Mitigations: adjust `block_m`/`block_n`, increase `ksplit`, reduce `wgs_per_cu`, or use **Stream-K**.
+- Mitigations: adjust `block_m`/`block_n`, increase `ksplit`, or use **Stream-K**.
 
 ### 4. Split-K Trade-off
 - **When it helps**: Small $M \times N$ with large $K$ (`total_wgs < num_cus`), or memory-bound workloads that need more concurrent WGs to saturate all HBM channels.

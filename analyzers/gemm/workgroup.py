@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from analyzers.core.roofline import split_reduction
 from analyzers.gemm.types import KernelConfig, ProblemSpec
-from specs.loader import resolve_problem_dtypes
+from specs.loader import max_waves_per_wg, resolve_problem_dtypes
 from utils import cdiv
 
 
@@ -30,13 +31,15 @@ def analyze_workgroup(
     shared_experts = problem.shared_experts
     active_experts = problem.active_experts
 
+    routed_tile_counts = problem.routed_m_tile_counts(config.block_m)
+    routed_m_tiles_total = sum(routed_tile_counts)
     num_pid_m_routed = cdiv(problem.avg_m_per_routed_expert, config.block_m)
     num_pid_m_shared = cdiv(problem.M, config.block_m) if shared_experts > 0 else 0
     num_pid_n = cdiv(problem.N, config.block_n)
 
     wgs_per_routed_expert = num_pid_m_routed * num_pid_n * config.ksplit
     wgs_per_shared_expert = num_pid_m_shared * num_pid_n * config.ksplit
-    total_m_tiles = active_routed * num_pid_m_routed + shared_experts * num_pid_m_shared
+    total_m_tiles = routed_m_tiles_total + shared_experts * num_pid_m_shared
     total_wgs = total_m_tiles * num_pid_n * config.ksplit
     # Keep num_pid_m as routed M-tiles (equals dense M-tiles when shared_experts == 0)
     num_pid_m = num_pid_m_routed
@@ -46,34 +49,25 @@ def analyze_workgroup(
     total_waves = total_wgs * waves_per_wg
 
     max_wgs_per_cu_by_slots = min(max_wgs_per_cu_hw, max_waves_per_cu_hw // waves_per_wg)
+    if waves_per_wg > max_waves_per_wg(hw_spec):
+        max_wgs_per_cu_by_slots = 0
     slots_feasible = (
         waves_per_wg <= max_waves_per_cu_hw
         and config.wgs_per_cu <= max_wgs_per_cu_by_slots
     )
-    eff_wgs_per_cu = min(config.wgs_per_cu, max(1, max_wgs_per_cu_by_slots))
-    waves_per_cu_target = eff_wgs_per_cu * waves_per_wg
+    eff_wgs_per_cu = min(config.wgs_per_cu, max(1, max_wgs_per_cu_by_slots), cdiv(total_wgs, num_cus))
+    waves_per_cu_target = config.wgs_per_cu * waves_per_wg
 
     concurrent_wgs_chip = num_cus * eff_wgs_per_cu
     dispatch_rounds = cdiv(total_wgs, concurrent_wgs_chip)
-    wave_quant_eff = total_wgs / (dispatch_rounds * concurrent_wgs_chip)
+    last_wgs = cdiv(total_wgs - (dispatch_rounds - 1) * concurrent_wgs_chip, num_cus)
+    wave_quant_eff = total_wgs / (cdiv(total_wgs, num_cus) * num_cus)
     cu_utilization = min(1.0, total_wgs / num_cus)
 
     k_per_split = cdiv(problem.K, config.ksplit)
     num_k_iters = cdiv(k_per_split, config.block_k)
-    num_unrolled_k_iters = cdiv(num_k_iters, config.k_unroll)
 
-    hbm_bw = float(hw_spec["mem"]["bandwidth_bytes_per_sec"]) * float(
-        hw_spec["mem"].get("achievable_bw_ratio", 0.80)
-    )
-    if config.ksplit > 1:
-        routed = problem.total_routed_tokens
-        splitk_write_bytes = config.ksplit * routed * problem.N * acc_bytes
-        splitk_reduce_bytes = routed * problem.N * (config.ksplit * acc_bytes + out_bytes)
-        splitk_overhead_us = ((splitk_write_bytes + splitk_reduce_bytes) / hbm_bw) * 1e6 + 3.0
-    else:
-        splitk_write_bytes = 0.0
-        splitk_reduce_bytes = 0.0
-        splitk_overhead_us = 0.0
+    splitk_write_bytes = config.ksplit * problem.total_routed_tokens * problem.N * acc_bytes if config.ksplit > 1 else 0.0
 
     imbalance_factor = problem.load_imbalance if problem.is_moe else 1.0
     hottest_pid_m = cdiv(problem.hottest_m_per_expert, config.block_m)
@@ -83,7 +77,7 @@ def analyze_workgroup(
     if not slots_feasible:
         warnings.append(
             f"Requested {config.wgs_per_cu} WGs/CU x {waves_per_wg} waves/WG exceeds "
-            f"hardware limit ({max_waves_per_cu_hw} waves/CU, {max_wgs_per_cu_hw} WGs/CU)."
+            f"hardware limit ({max_waves_per_wg(hw_spec)} waves/WG, {max_waves_per_cu_hw} waves/CU, {max_wgs_per_cu_hw} WGs/CU)."
         )
     if total_wgs < num_cus:
         warnings.append(
@@ -130,6 +124,8 @@ def analyze_workgroup(
             "num_cus": num_cus,
             "num_xcds": num_xcds,
             "target_wgs_per_cu": config.wgs_per_cu,
+            "active_wgs_per_cu": eff_wgs_per_cu,
+            "last_round_wgs_per_cu": last_wgs,
             "max_wgs_per_cu_by_slots": max_wgs_per_cu_by_slots,
             "waves_per_cu_target": waves_per_cu_target,
             "concurrent_wgs_chip": concurrent_wgs_chip,
@@ -142,14 +138,11 @@ def analyze_workgroup(
         "k_loop": {
             "k_per_split": k_per_split,
             "num_k_iters": num_k_iters,
-            "k_unroll": config.k_unroll,
-            "num_unrolled_k_iters": num_unrolled_k_iters,
         },
         "splitk": {
             "ksplit": config.ksplit,
             "partial_write_bytes": splitk_write_bytes,
-            "reduction_bytes": splitk_reduce_bytes,
-            "estimated_overhead_us": round(splitk_overhead_us, 3),
+            **split_reduction(splitk_write_bytes, problem.output_elements * out_bytes, hw_spec),
             "streamk_recommended": streamk_recommended,
         },
         "moe_load_imbalance": imbalance_factor,
