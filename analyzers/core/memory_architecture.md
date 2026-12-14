@@ -118,7 +118,7 @@ To keep a CU's memory pipe saturated at effective bandwidth $`\text{BW}_{\text{C
 On a CU, **one** tile slot is actively being consumed by compute, while all remaining concurrent tile slots can hold in-flight VMEM loads:
 
 ```text
-  CU In-Flight Slots  =  ( wgs_per_cu  x  num_stages )  -  1
+  CU In-Flight Slots  =  ( active_wgs_per_cu  x  useful_num_stages )  -  1
 
   In-Flight Bytes/CU  =  In-Flight Slots  x  tile_vmem_bytes_1wg
   Hidden Latency (cyc)=  In-Flight Slots  x  cycles_per_wg

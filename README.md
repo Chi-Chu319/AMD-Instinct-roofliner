@@ -49,8 +49,8 @@ Designed with a **JSON-first architecture** to guide AI agents and kernel engine
 |   2. Phase A: Pruned tile, (Wm,Wn,Wk), |   |                                 |
 |      un-capped WGs/CU, Split-K -> Top20|   |  * AI Agents / Kernel Tuners    |
 |   3. Phase B: Refine stages (PF 1..6), |   |    Raw JSON (--format json)     |
-|      unroll, ping-pong, XCD (W, C)     |   |    for config diagnosis &       |
-|   4. Output Top-K diverse Pareto       |   |    autotune space pruning       |
+|      ping-pong, XCD (W, C)             |   |    for config diagnosis &       |
+|   4. Output Top-K distinct structures  |   |    autotune space pruning       |
 |      configs + autotune bounds + tips  |   |                                 |
 +-------------------+--------------------+   +---------------------------------+
                     |                                         ^
@@ -72,7 +72,7 @@ Designed with a **JSON-first architecture** to guide AI agents and kernel engine
   - [`analyzers/gemm/README.md`](analyzers/gemm/README.md) — Dense GEMM, mixed-precision (`W4A16`, `W8A16`), and MoE (`E` routed + `shared_experts`).
   - [`analyzers/attention/README.md`](analyzers/attention/README.md) — Forward Attention (MHA/GQA, cross-attention `Sq != Skv`, causal XCD-per-head load balancing, `v_dtype="none"` for MLA/shared KV, FlashDecoding `split_kv`, and CDNA3/CDNA4 `v_exp_f32` online softmax VALU).
 - **`optimizers/` (Regime-Guided Multi-Factor Optimizers)**:
-  - `optimizers/gemm_optimizer.py` (GEMM/MoE) & `optimizers/attn_optimizer.py` (Attention) — consume `analyzers/` JSON directly to find Top-K Pareto configs, narrowed autotune search bounds, and agent guidance ([`optimizers/README.md`](optimizers/README.md)).
+  - `optimizers/gemm_optimizer.py` (GEMM/MoE) & `optimizers/attn_optimizer.py` (Attention) — rank distinct structures, narrow autotune search bounds and explain the resource trade-offs ([`optimizers/README.md`](optimizers/README.md)).
 - **`specs/` (Extensible Hardware Specs)**: Base architectures (`gfx942`, `gfx950`) + variant SKUs (`gfx942_mi308x`, `gfx950_mi350x`) using `"extends"` inheritance ([`specs/schema.md`](specs/schema.md)).
 - **`gemm_cli.py` / `attn_cli.py` & `renderers/`**: Thin CLI entrypoints and terminal renderers (`renderers/gemm.py`, `renderers/attention.py`) that emit raw JSON (`--format json`) or human-readable reports (`--format text`).
 
@@ -123,7 +123,7 @@ python3 gemm_cli.py optimize -M 4096 -N 4096 -K 4096 --dtype fp8 --arch gfx950 -
 # Compute-bound FP4 with HipKittens (W=8, C=32) XCD swizzling & ping-pong
 python3 gemm_cli.py analyze -M 16384 -N 16384 -K 16384 --dtype fp4 --arch gfx950 \
   --block-m 256 --block-n 256 --block-k 256 \
-  --waves-m 2 --waves-n 4 --wgs-per-cu 1 --num-stages 2 --k-unroll 2 \
+  --waves-m 2 --waves-n 4 --wgs-per-cu 1 --num-stages 2 \
   --pid-traversal xcd_chunked --window-m 8 --chunk-size 32 --lds-mode auto --ping-pong --format json
 
 # MoE decode with in-WG wave Split-K (waves=1x2x2) & VGPR prefetch (stages=4)
@@ -170,6 +170,20 @@ opt_json = optimize(problem, arch="gfx942", top_k=5)
 best_cfg = KernelConfig.from_dict(opt_json["top_configs"][0]["config"])
 report_json = analyze(problem, best_cfg, arch="gfx942")
 ```
+
+## Interpreting and checking predictions
+
+Use the shortlist to choose what to benchmark. Phase A probes one global stage, one LDS fragment buffer and no ping-pong. `summary.structural_tflops` ranks raw pipe demand with grid tails, compulsory bounds and split costs, without charging stalls or pipeline startup for that minimum-resource probe. Phase B ranks the refined configurations by `summary.estimated_tflops`. Neither value is a measured speed.
+
+`num_stages` controls global prefetch: staged tiles occupy LDS; bypassed operands use VGPR queues. Only useful stages count toward latency hiding. `registers.fragment_buffering` separately reports the VGPR cost and selection of single/double LDS-to-MFMA fragments. The default is automatic (`k_unroll=null`); `--k-unroll` is a deprecated manual override (1 = single, ≥2 = double where another fragment exists). The optimizer no longer sweeps unroll factors. This is not a compiler loop-unrolling simulator.
+
+For MoE, `uniform` is perfectly balanced. `coupon_collector` uses a deterministic representative histogram for independent uniform top-k choices, not an even split across active experts. `--expert-counts` preserves the order of the supplied active experts. Histogram assumptions can change the preferred tile at padding boundaries.
+
+`ideal_roofline` is a lower bound on time for useful matrix FLOPs and compulsory cold HBM traffic at nameplate rates. `problem_regime` compares arithmetic intensity to the achievable HBM ridge (within 15% is balanced). A particular configuration can have a different bottleneck. Check `summary.feasible` before using any timing.
+
+`summary.estimated_time_us` uses the largest of the scheduled pipeline time, modeled transfer time and peak compute floor, plus any split reduction. The pipeline already includes VMEM, so **do not add** the transfer time to it. Cache reuse, scheduling stalls, occupancy and the reduction launch cost are estimates, not hardware counters. The main kernel's launch cost is not included.
+
+For a hardware check, use the same shapes, dtypes, tile, wave layout and routing histogram (`--expert-counts`, excluding shared experts) as the measured kernel. Warm up first, control cache state, time repeated launches with GPU events, then compare the median to the prediction. Report signed error as `100 * (estimated_us / measured_us - 1)` on held-out shapes. Use independent streaming measurements for `mem.sustained_bw_ratio` in a [variant spec](specs/schema.md); no blanket derating is assumed. The unit tests verify arithmetic and sensitivity, not on-device accuracy.
 
 ## Roadmap
 

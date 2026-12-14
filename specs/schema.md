@@ -13,7 +13,10 @@ Hardware specifications live as JSON files in `specs/`. Variant SKUs can inherit
 
 ## Field Reference
 
-- `name`, `sku`, `arch_family`, `description`: Metadata identifiers.
+- `name`, `sku`, `arch_family`, `description`: Metadata identifiers, not capability switches.
+- `native_mixed_mfma_dtypes`: Optional group of mutually compatible GEMM operand/compute types. MX storage uses the corresponding base type for this check.
+- `max_threads_per_wg`: Workgroup thread limit, separate from resident waves per CU.
+- `reduction_launch_us`: Estimated additional launch cost for a separate split reduction, in microseconds. Calibrate for the runtime in use.
 - `extends` *(optional)*: Parent spec name to inherit from.
 - `wavefront_size`: Lanes per wave (`64` on CDNA3/CDNA4).
 - `num_cus`, `num_xcds`, `simds_per_cu`: Compute topology. `cus_per_xcd` is automatically derived as `num_cus // num_xcds`.
@@ -21,13 +24,16 @@ Hardware specifications live as JSON files in `specs/`. Variant SKUs can inherit
 - `mem`:
   - `type`, `capacity_gb`
   - `bandwidth_bytes_per_sec`: Documented peak HBM bandwidth in bytes/sec.
-  - `latency_cycles`: Approximate round-trip HBM load latency in shader clock cycles.
+  - `sustained_bw_ratio` *(optional, default 1)*: Measured streaming bandwidth divided by peak, in `(0, 1]`. Used for predictions, split traffic and the achievable ridge, not the ideal roof.
+  - `miss_bw_ratio`: Additional multiplier on sustained bandwidth for duplicated data spilling to HBM only.
+  - `vgpr_load_bytes_per_lane`, `issue_cycles_per_wave`: Vector VMEM load width and issue cost per SIMD.
+  - `latency_ns`: Approximate round-trip HBM load latency. The loader converts nanoseconds to `latency_cycles` using the final SKU clock. Explicit cycle overrides are also supported.
 - `cache`:
   - `l1_bytes_per_cu`: Per-CU vector L1 cache size in bytes.
   - `l2_bytes_per_xcd`: Private L2 slice per XCD in bytes (`l2_total_bytes` is derived).
-  - `l2_bandwidth_bytes_per_sec`, `l2_latency_cycles`: Aggregate L2 bandwidth and latency.
+  - `l2_bandwidth_bytes_per_sec`, `l2_latency_ns`: Aggregate L2 bandwidth and latency (same cycle conversion as HBM).
   - `l3_bytes`: Chip-wide MALL / Infinity Cache size in bytes.
-  - `l3_bandwidth_bytes_per_sec`, `l3_latency_cycles`: Aggregate L3/MALL bandwidth and latency.
+  - `l3_bandwidth_bytes_per_sec`, `l3_latency_ns`: Aggregate L3/MALL bandwidth and latency.
   - `cache_line_bytes`: Cache line width in bytes (`128`).
 - `lds`:
   - `size_bytes`: Per-CU LDS capacity in bytes.
@@ -50,7 +56,7 @@ Hardware specifications live as JSON files in `specs/`. Variant SKUs can inherit
 - `dtypes.<dtype>`:
   - `bytes`: Storage size per input element (e.g., `0.5` for `fp4`, `0.75` for `fp6`, `1` for `fp8`, `2` for `bf16`).
   - `acc_bytes`: Accumulator element size (`4` for FP32, `8` for FP64).
-  - `tflops`: Dense peak matrix throughput in TFLOPS (or TOPS for integer).
+  - `tflops`: Dense peak matrix throughput in TFLOPS (or `tops` for integer). When omitted, or when a variant changes CU count, SIMD count, clock or that type's instruction list without restating the peak, the loader uses the fastest shape's `2*m*n*k/cycles` times SIMDs per CU, CUs and GHz divided by 1000. Explicit SKU peaks take precedence.
   - `mfma`: List of supported MFMA shapes `{"m", "n", "k", "cycles"}` where `cycles` is the issue latency per wave on one SIMD.
 
 ## Adding a New Variant SKU

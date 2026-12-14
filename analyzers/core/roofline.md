@@ -5,14 +5,15 @@ This module classifies whether a GEMM or MoE workload is **memory-bound**, **com
 ## Key Formulas
 
 ### 1. Problem-Level Arithmetic Intensity
-For dense GEMM ($E = 1$, `top_k` $= 1$) and MoE ($E$ experts, `top_k` routed experts per token, $M$ input tokens):
+For dense GEMM and MoE, let `R = M * (top_k + shared_experts)` count all token-expert assignments. Dense GEMM has `R = M` and one active expert.
 
-- **Total FLOPs**: $2 \cdot (M \cdot \text{top-}k) \cdot N \cdot K$
+- **Useful matrix FLOPs**: $2 R N K$. Fused activation and reduction operations are not included in this FLOP count.
 - **Compulsory Memory Traffic**:
   ```math
-  B_{\text{ideal}} = (M \cdot K) b_{\text{in}} + (E_{\text{active}} \cdot N \cdot K) b_{\text{in}} + (M \cdot \text{top-}k \cdot N) b_{\text{out}}
+  B_{\text{ideal}} = (M \cdot K) b_A + (E_{\text{active}} \cdot N \cdot K) b_B + (R \cdot N) b_{\text{out}}
   ```
-  Notice that in MoE, each active expert owns an independent $N \times K$ weight matrix, so low token counts per expert quickly push the workload into the **memory-bound** regime.
+  This is the standard case. `gate_up_swiglu` writes `R * N/2` elements. `down_reduce` reads `R * K` distinct intermediate elements and writes `M * N` reduced elements. Each active expert owns an independent weight matrix. MX storage counts one extra scale byte per 32 elements.
+- **Split reductions**: The ideal bound excludes workspace. Extra traffic is twice the partial buffer size (write then read); the final output is written just once. Split-KV partials include an FP32 normalizer per query row per split.
 - **Problem AI**: $`\text{AI}_{\text{problem}} = \frac{\text{Total FLOPs}}{B_{\text{ideal}}}`$
 
 ### 2. Hardware Ridge Points
@@ -36,7 +37,7 @@ A single workgroup computing a $`B_M \times B_N`$ output tile performs $`2 B_M B
 - If $`\text{AI}_{\text{tile}} < \text{Ridge}_{\text{HBM}}`$, **L2/L3 reuse via PID swizzling is mandatory** to avoid turning a compute-bound problem into a memory-bound kernel.
 
 ### 4. MoE & Edge Padding Efficiency
-In MoE, average tokens per active expert $`M_{\text{eff}} = \frac{M \cdot \text{top-}k}{E_{\text{active}}}`$ is often small (e.g., 16–64). Choosing $`B_M = 128`$ when $`M_{\text{eff}} = 24`$ wastes **81%** of compute and A-tile bandwidth.
+In MoE, round each expert's token count up to a whole number of tiles before summing. An expert with 24 rows in a 128-row tile wastes **81%** of matrix compute. Masked loads do not fetch the padded rows, so this need not be the limiting factor for a streaming kernel.
 
 ## Tuning Guidance for Agents
 

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from dataclasses import replace
+from typing import Any, Dict, List, Optional
 
 from analyzers.attention.analyzer import analyze_attention
 from analyzers.attention.roofline import analyze_attention_roofline
@@ -11,21 +12,8 @@ from optimizers.attn_search_space import (
     generate_attention_coarse_candidates,
     generate_attention_refined_candidates,
 )
+from optimizers.ranking import compare_stages, pipeline_guidance, search
 from specs.loader import load_spec, resolve_attention_dtypes
-
-
-def _score_report(report: Dict[str, Any], regime: str) -> float:
-    summ = report["summary"]
-    if not summ["feasible"]:
-        return -1e9
-    tflops = float(summ["estimated_tflops"])
-    cu_util = float(report["workgroup"]["cu_mapping"]["cu_utilization"])
-    quant = float(report["workgroup"]["cu_mapping"]["wave_quantization_efficiency"])
-    mfma_util = float(report["pipeline"]["scheduling"]["mfma_utilization"])
-    l2_hit = float(report["cache"]["memory_hierarchy"]["frac_l2"])
-    if regime == "memory_bound":
-        return tflops * (1.0 + 0.04 * l2_hit + 0.03 * cu_util + 0.02 * quant)
-    return tflops * (1.0 + 0.05 * mfma_util + 0.03 * l2_hit + 0.02 * quant)
 
 
 def _format_pipes(ranked_pipes: List[Dict[str, Any]]) -> str:
@@ -78,12 +66,14 @@ def _build_guidance(step1: Dict[str, Any], top_reports: List[Dict[str, Any]]) ->
         f"Sorted pipe balance: {_format_pipes(p['ranked_pipes'])} "
         f"(exp2={p['valu_breakdown']['exp2_cycles']:.0f} cyc, rec={p['recommended_schedule_pattern']})."
     )
+    tips.append(pipeline_guidance(best))
     if step1["v_shared_no_reload"]:
         tips.append("MLA / shared-KV mode active (v_dtype='none'): V contributes 0 bytes to HBM/L2/LDS/VMEM.")
     if wg["grid"]["gqa_packed_heads"] > 1:
         tips.append(f"GQA packing packs {wg['grid']['gqa_packed_heads']} Q-heads into block_m={c['block_m']} to amortize KV loads.")
     if c["split_kv"] > 1:
-        tips.append(f"FlashDecoding split_kv={c['split_kv']} saturates CUs (CU util={wg['cu_mapping']['cu_utilization'] * 100:.0f}%).")
+        tips.append(f"Split-KV={c['split_kv']} increases parallelism to {wg['grid']['total_wgs']} WGs "
+                    f"at an estimated {wg['split_kv']['estimated_overhead_us']:.2f} us reduction cost.")
     if step1["causal"]:
         tips.append(f"Causal schedule '{c['causal_schedule']}': imbalance factor = {wg['kv_loop']['causal_imbalance_factor']:.2f}x.")
     return tips
@@ -124,42 +114,17 @@ def optimize_attention(
     }
 
     coarse_cfgs = generate_attention_coarse_candidates(problem, spec, regime)
-    coarse_scored: List[Tuple[float, AttentionKernelConfig, Dict[str, Any]]] = []
-    for cfg in coarse_cfgs:
-        rep = analyze_attention(problem, cfg, hw_spec=spec)
-        if rep["summary"]["feasible"]:
-            coarse_scored.append((_score_report(rep, regime), cfg, rep))
-    coarse_scored.sort(key=lambda item: item[0], reverse=True)
-
-    seeds: List[AttentionKernelConfig] = []
-    seen = set()
-    for _, cfg, _ in coarse_scored:
-        key = (cfg.block_m, cfg.block_n, cfg.waves_m, cfg.waves_n, cfg.waves_d, cfg.wgs_per_cu, cfg.split_kv, cfg.q_in_vgpr)
-        if key not in seen:
-            seen.add(key)
-            seeds.append(cfg)
-            if len(seeds) >= coarse_keep:
-                break
-
-    refined_scored: List[Tuple[float, Dict[str, Any]]] = []
-    for seed in seeds:
-        for rcfg in generate_attention_refined_candidates(seed, problem, spec, dt["q_bytes"], dt["k_bytes"], dt["v_bytes"]):
-            rep = analyze_attention(problem, rcfg, hw_spec=spec)
-            if rep["summary"]["feasible"]:
-                refined_scored.append((_score_report(rep, regime), rep))
-    refined_scored.sort(key=lambda item: item[0], reverse=True)
-
-    top_reports: List[Dict[str, Any]] = []
-    seen_div = set()
-    for _, rep in refined_scored:
-        c = rep["config"]
-        dkey = (c["block_m"], c["block_n"], c["waves_m"], c["waves_n"], c["waves_d"], c["wgs_per_cu"], c["split_kv"], c["q_in_vgpr"])
-        if dkey in seen_div:
-            continue
-        seen_div.add(dkey)
-        top_reports.append(rep)
-        if len(top_reports) >= top_k:
-            break
+    top_reports, evaluated, feasible = search(
+        coarse_cfgs, lambda cfg: analyze_attention(problem, cfg, hw_spec=spec),
+        lambda seed: generate_attention_refined_candidates(seed, problem, spec, dt["q_bytes"], dt["k_bytes"], dt["v_bytes"]),
+        coarse_keep, top_k,
+    )
+    guidance = _build_guidance(step1, top_reports)
+    if top_reports and top_reports[0]["workgroup"]["kv_loop"]["full_kv_iters"] > 1:
+        best = AttentionKernelConfig.from_dict(top_reports[0]["config"])
+        neighbor = replace(best, num_stages=1 if best.num_stages > 1 else 2)
+        guidance.append(compare_stages(top_reports[0], analyze_attention(problem, neighbor, hw_spec=spec)))
+        evaluated += 1
 
     top_entries = [
         {"rank": i + 1, "rationale": _build_rationale(r), "config": r["config"], "summary": r["summary"], "analysis": r}
@@ -181,12 +146,12 @@ def optimize_attention(
         "workload_type": "attention_fwd",
         "arch": {"name": spec["name"], "sku": spec.get("sku", spec["name"]), "arch_family": spec.get("arch_family", "unknown"), "num_cus": spec["num_cus"], "num_xcds": spec["num_xcds"]},
         "problem": problem.to_dict(),
-        "candidates_evaluated": len(coarse_cfgs) + len(refined_scored),
-        "feasible_coarse_candidates": len(coarse_scored),
+        "candidates_evaluated": evaluated,
+        "feasible_coarse_candidates": feasible,
         "step1_regime": step1,
         "step2_strategy": step2,
         "top_configs": top_entries,
         "search_space_guidance": _derive_bounds(top_reports),
-        "agent_guidance": _build_guidance(step1, top_reports),
+        "agent_guidance": guidance,
     }
 

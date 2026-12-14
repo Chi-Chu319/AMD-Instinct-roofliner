@@ -1,14 +1,15 @@
 """Windowed multi-round XCD hardware dispatch simulator with @lru_cache memoization.
 
-Computes bit-exact per-XCD spatial (intra-round) and temporal (Round 0 -> Round 1 carryover)
-statistics equivalent to calling `remap_gemm_hw_slot` / `remap_attn_hw_slot` on every slot,
-accelerated with O(num_chunks) interval geometry and Python integer bitmasks (`.bit_count()`).
+GEMM uses interval geometry and bitmasks. Attention samples the shared slot
+mapping and represents a whole KV traversal by its prefix length.
 """
 
 from __future__ import annotations
 
 from functools import lru_cache
 from typing import Any, Dict, List, Tuple
+
+from analyzers.core.remappers import remap_attn_slot
 
 
 def _gemm_interval_masks(
@@ -232,6 +233,8 @@ def simulate_gemm_dispatch(
         "avg_u_n_per_xcd": sum_un0 / active_xcds,
         "u_m_chip": u_m_chip,
         "u_n_chip": u_n_chip,
+        "extra_xcd_copies_a": sum_um0 - u_m_chip,
+        "extra_xcd_copies_b": sum_un0 - u_n_chip,
         "spatial_l2_a": spatial_l2_a,
         "spatial_l2_b": spatial_l2_b,
         "spatial_l3_a": spatial_l3_a,
@@ -243,22 +246,11 @@ def simulate_gemm_dispatch(
         "xcd_locality_avg": xcd_loc_avg,
         "llc_coherence_avg": llc_coh_avg,
     }
-def _strided_head_mask(
-    p_lo: int,
-    p_last: int,
-    stride: int,
-    wgs_per_kv: int,
-    head_offset: int = 0,
-) -> int:
-    """Bitmask of `head_offset + (p // wgs_per_kv)` for p = p_lo, p_lo + stride, ..., p_last."""
-    if stride <= wgs_per_kv:
-        h0 = head_offset + (p_lo // wgs_per_kv)
-        h1 = head_offset + (p_last // wgs_per_kv)
-        return ((1 << (h1 - h0 + 1)) - 1) << h0
-    mask = 0
-    for p in range(p_lo, p_last + 1, stride):
-        mask |= 1 << (head_offset + (p // wgs_per_kv))
-    return mask
+
+
+def _prefix_overlap(previous: Dict[int, int], current: Dict[int, int]) -> int:
+    """Intersection of two sets of KV prefixes, without enumerating KV tiles."""
+    return sum(min(previous.get(key, 0), length) for key, length in current.items())
 
 
 @lru_cache(maxsize=4096)
@@ -271,141 +263,74 @@ def simulate_attention_dispatch(
     num_xcds: int,
     slots_per_xcd: int,
     num_rounds: int = 2,
+    kv_visits: Tuple[int, ...] = (),
 ) -> Dict[str, Any]:
-    """Simulate consecutive Attention dispatch waves in O(num_xcds) using monotonic KV-head intervals."""
+    """Estimate reuse in bounded dispatch windows, not across the entire grid.
+
+    Without a causal profile each head counts as one unit (head-only API).
+    Otherwise count KV prefix coverage per (head, split), in the caller's
+    units (valid rows or tiles), keeping head locality separate.
+    """
     nx = max(1, num_xcds)
     slots = max(1, slots_per_xcd)
-    n_rnd = max(1, num_rounds)
-    wgs_per_kv = max(1, q_groups_per_kv * num_q_blocks * split_kv)
-    total_wgs = total_kv_heads * wgs_per_kv
-
-    whole_kv = (total_kv_heads // nx) * nx
-    rem_kv = total_kv_heads - whole_kv
-    whole_slots = (whole_kv // nx) * wgs_per_kv
-    rem_total = rem_kv * wgs_per_kv
-
-    rounds_kv_masks: List[List[int]] = []
-    rounds_wgs: List[List[int]] = []
-
-    for r in range(n_rnd):
-        if total_wgs <= 0:
-            break
-        r_kvs: List[int] = []
-        r_cnts: List[int] = []
-        base_slot = r * slots
-        end_slot = base_slot + slots
-
-        if schedule == "naive":
-            for x in range(nx):
-                p_lo = (r * nx + x) * slots
-                if p_lo >= total_wgs:
-                    r_kvs.append(0)
-                    r_cnts.append(0)
-                    continue
-                p_hi = p_lo + slots
-                if p_hi > total_wgs:
-                    p_hi = total_wgs
-                h0 = p_lo // wgs_per_kv
-                h1 = (p_hi - 1) // wgs_per_kv
-                r_kvs.append(((1 << (h1 - h0 + 1)) - 1) << h0)
-                r_cnts.append(p_hi - p_lo)
-        elif schedule == "zig_zag":
-            for x in range(nx):
-                p_lo = base_slot * nx + x
-                if p_lo >= total_wgs:
-                    r_kvs.append(0)
-                    r_cnts.append(0)
-                    continue
-                s_last = (total_wgs - 1 - x) // nx
-                if s_last >= end_slot:
-                    s_last = end_slot - 1
-                cnt = s_last - base_slot + 1
-                p_last = s_last * nx + x
-                r_kvs.append(_strided_head_mask(p_lo, p_last, nx, wgs_per_kv, 0))
-                r_cnts.append(cnt)
-        else:
-            for x in range(nx):
-                mask = 0
-                cnt = 0
-                if base_slot < whole_slots:
-                    s1 = end_slot if end_slot < whole_slots else whole_slots
-                    cnt += s1 - base_slot
-                    h_idx0 = base_slot // wgs_per_kv
-                    h_idx1 = (s1 - 1) // wgs_per_kv
-                    for hi in range(h_idx0, h_idx1 + 1):
-                        mask |= 1 << (hi * nx + x)
-                if rem_kv > 0 and end_slot > whole_slots:
-                    s2 = base_slot if base_slot > whole_slots else whole_slots
-                    p_lo = (s2 - whole_slots) * nx + x
-                    if p_lo < rem_total:
-                        s_last = whole_slots + (rem_total - 1 - x) // nx
-                        if s_last >= end_slot:
-                            s_last = end_slot - 1
-                        cnt += s_last - s2 + 1
-                        p_last = (s_last - whole_slots) * nx + x
-                        mask |= _strided_head_mask(p_lo, p_last, nx, wgs_per_kv, whole_kv)
-                r_kvs.append(mask)
-                r_cnts.append(cnt)
-
-        if sum(r_cnts) == 0:
-            break
-        rounds_kv_masks.append(r_kvs)
-        rounds_wgs.append(r_cnts)
-
-    if not rounds_wgs:
-        return {
-            "rounds_simulated": 0,
-            "avg_kv_heads_per_xcd": 1.0,
-            "u_kv_chip": 1,
-            "q_blocks_per_kv_on_xcd": 1.0,
-            "spatial_l2_kv": 0.0,
-            "spatial_l3_kv": 0.0,
-            "l2_carry_kv": 0.0,
-            "l3_carry_kv": 0.0,
-            "xcd_kv_locality": 1.0,
-        }
-
-    kv0_masks, w0_cnts = rounds_kv_masks[0], rounds_wgs[0]
-    active_xcds = sum(1 for k in w0_cnts if k > 0) or 1
-    sum_w0 = sum(w0_cnts)
-    sum_ukv0 = sum(m.bit_count() for m in kv0_masks)
-    chip_kv0 = 0
-    for x in range(nx):
-        chip_kv0 |= kv0_masks[x]
-    u_kv_chip = chip_kv0.bit_count()
-
-    # Spatial L2 reuse: fraction of WGs on an XCD sharing an already-fetched KV head on that XCD
-    spatial_l2_kv = max(0.0, 1.0 - sum_ukv0 / sum_w0) if sum_w0 > 0 else 0.0
-    # Cross-XCD L3 reuse: fraction of per-XCD KV-head fetches that overlap across XCDs
-    spatial_l3_kv = max(0.0, 1.0 - u_kv_chip / sum_ukv0) if sum_ukv0 > 0 else 0.0
-    # Exact KV locality: 1.0 when each KV head lives on 1 XCD (u_kv_chip == sum_ukv0),
-    # drops cleanly to 1/k when each KV head is fragmented across k XCDs!
-    xcd_kv_loc = (u_kv_chip / sum_ukv0) if sum_ukv0 > 0 else 1.0
-
-    l2_carry_kv = 0.0
-    l3_carry_kv = 0.0
-    if len(rounds_wgs) >= 2:
-        kv1_masks = rounds_kv_masks[1]
-        sum_ukv1 = sum(m.bit_count() for m in kv1_masks)
-        if sum_ukv1 > 0:
-            l2_carry_kv = sum((kv0_masks[x] & kv1_masks[x]).bit_count() for x in range(nx)) / sum_ukv1
-        chip_kv1 = 0
+    first_local: List[Dict[int, int]] = []
+    first_chip: Dict[int, int] = {}
+    l2_carry = l3_carry = 0.0
+    rounds = 0
+    for r in range(max(1, num_rounds)):
+        local: List[Dict[int, int]] = [{} for _ in range(nx)]
+        chip: Dict[int, int] = {}
+        heads = [set() for _ in range(nx)]
+        wgs = requests = 0
         for x in range(nx):
-            chip_kv1 |= kv1_masks[x]
-        u_kv_chip1 = chip_kv1.bit_count()
-        if u_kv_chip1 > 0:
-            l3_carry_kv = (chip_kv0 & chip_kv1).bit_count() / u_kv_chip1
+            for slot in range(r * slots, (r + 1) * slots):
+                coord = remap_attn_slot(x, slot, total_kv_heads, q_groups_per_kv,
+                                        num_q_blocks, split_kv, schedule, nx, slots)
+                if coord is None:
+                    break
+                head, split, q = coord
+                heads[x].add(head)
+                wgs += 1
+                key = head * split_kv + split if kv_visits else head
+                length = kv_visits[split * num_q_blocks + q] if kv_visits else 1
+                requests += length
+                local[x][key] = max(local[x].get(key, 0), length)
+                chip[key] = max(chip.get(key, 0), length)
+        if not wgs:
+            break
+        rounds += 1
+        distinct_local = sum(sum(prefixes.values()) for prefixes in local)
+        distinct_chip = sum(chip.values())
+        if r == 0:
+            first_local, first_chip = local, chip
+            # Only replicated coverage is additional to compulsory chip reads.
+            extra_coverage = distinct_local - distinct_chip
+            local_streams = sum(len(row) for row in local)
+            active = sum(bool(h) for h in heads)
+            head_copies = sum(map(len, heads))
+            unique_heads = len(set().union(*heads))
+            first_wgs = wgs
+            spatial_l2 = 1 - distinct_local / requests if requests else 0.0
+            spatial_l3 = 1 - distinct_chip / distinct_local if distinct_local else 0.0
+        elif r == 1:
+            if distinct_local:
+                l2_carry = sum(_prefix_overlap(a, b) for a, b in zip(first_local, local)) / distinct_local
+            if distinct_chip:
+                l3_carry = _prefix_overlap(first_chip, chip) / distinct_chip
 
     return {
-        "rounds_simulated": len(rounds_wgs),
-        "avg_kv_heads_per_xcd": sum_ukv0 / active_xcds,
-        "u_kv_chip": u_kv_chip,
-        "q_blocks_per_kv_on_xcd": sum_w0 / max(1, sum_ukv0),
-        "spatial_l2_kv": spatial_l2_kv,
-        "spatial_l3_kv": spatial_l3_kv,
-        "l2_carry_kv": l2_carry_kv,
-        "l3_carry_kv": l3_carry_kv,
-        "xcd_kv_locality": xcd_kv_loc,
+        "rounds_simulated": rounds,
+        "avg_kv_heads_per_xcd": head_copies / active if rounds else 1.0,
+        "avg_kv_streams_per_xcd": local_streams / active if rounds else 1.0,
+        "kv_streams_chip": len(first_chip) if rounds else 1,
+        "extra_xcd_kv_coverage": extra_coverage if rounds else 0,
+        "u_kv_chip": unique_heads if rounds else 1,
+        "q_blocks_per_kv_on_xcd": first_wgs / head_copies if rounds else 1.0,
+        "spatial_l2_kv": spatial_l2 if rounds else 0.0,
+        "spatial_l3_kv": spatial_l3 if rounds else 0.0,
+        "l2_carry_kv": l2_carry,
+        "l3_carry_kv": l3_carry,
+        "xcd_kv_locality": unique_heads / head_copies if rounds else 1.0,
     }
 
 
@@ -553,6 +478,8 @@ def simulate_sorted_moe_dispatch(
         "window_m": w, "chunk_size": c, "rounds_simulated": len(rw_c),
         "avg_u_m_per_xcd": sum_um0 / ax, "avg_u_b_per_xcd": sum_ub0 / ax, "avg_u_e_per_xcd": sum_ue0 / ax,
         "u_m_chip": len(cm0), "u_b_chip": len(cb0), "u_e_chip": len(ce0),
+        "extra_xcd_copies_a": sum_um0 - len(cm0),
+        "extra_xcd_copies_b": sum_ub0 - len(cb0),
         "spatial_l2_a": sp_l2_a, "spatial_l2_b": sp_l2_b,
         "spatial_l3_a": sp_l3_a, "spatial_l3_b": sp_l3_b,
         "l2_carry_a": l2_ca, "l2_carry_b": l2_cb, "l3_carry_a": l3_ca, "l3_carry_b": l3_cb,

@@ -110,7 +110,7 @@ class AttentionKernelConfig:
     waves_d: int = 1
     wgs_per_cu: int = 1
     num_stages: int = 2
-    k_unroll: int = 2
+    k_unroll: Optional[int] = None  # Deprecated manual LDS fragment override (1 or >=2).
     split_kv: int = 1
     gqa_pack: str = "auto"                      # "auto" | "on" | "off"
     q_in_vgpr: bool = True                      # Pin Q in VGPRs across KV loop (False -> static Q in LDS)
@@ -134,7 +134,7 @@ class AttentionKernelConfig:
             ("waves_d", self.waves_d),
             ("wgs_per_cu", self.wgs_per_cu),
             ("num_stages", self.num_stages),
-            ("k_unroll", self.k_unroll),
+            ("k_unroll", self.k_unroll if self.k_unroll is not None else 1),
             ("split_kv", self.split_kv),
         ):
             if val <= 0:

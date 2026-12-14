@@ -8,24 +8,25 @@
     "num_xcds": 8,
     "simds_per_cu": 4,
     "clock_ghz": 2.1,
+    "max_threads_per_wg": 1024,
+    "reduction_launch_us": 3.0,
     "mem": {
         "type": "HBM3",
         "capacity_gb": 192,
         "bandwidth_bytes_per_sec": 5300000000000,
         "miss_bw_ratio": 0.65,
-        "latency_ns": 500,
-        "latency_cycles": 1050
+        "vgpr_load_bytes_per_lane": 16,
+        "issue_cycles_per_wave": 4,
+        "latency_ns": 500
     },
     "cache": {
         "l1_bytes_per_cu": 32768,
         "l2_bytes_per_xcd": 4194304,
         "l2_bandwidth_bytes_per_sec": 22000000000000,
         "l2_latency_ns": 100,
-        "l2_latency_cycles": 210,
         "l3_bytes": 268435456,
         "l3_bandwidth_bytes_per_sec": 7500000000000,
         "l3_latency_ns": 300,
-        "l3_latency_cycles": 630,
         "cache_line_bytes": 128
     },
     "lds": {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 from typing import Any, Dict, List, Optional, Set
 
@@ -27,6 +28,19 @@ REQUIRED_TOP_LEVEL_KEYS = (
 def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
     """Recursively merge `override` onto a copy of `base`."""
     merged = copy.deepcopy(base)
+    # Don't inherit an aggregate device peak when the underlying hardware changes.
+    if "dtypes" in base:
+        changed = any(k in override and override[k] != base.get(k) for k in ("num_cus", "simds_per_cu", "clock_ghz"))
+        for dtype, spec in merged["dtypes"].items():
+            fields = override.get("dtypes", {}).get(dtype, {})
+            if changed or "mfma" in fields or "tops" in fields:
+                spec.pop("tflops", None)
+                spec.pop("tops", None)
+    for prefix in ("", "l2_", "l3_"):
+        if prefix + "latency_ns" in override:
+            merged.pop(prefix + "latency_cycles", None)
+        elif prefix + "latency_cycles" in override:
+            merged.pop(prefix + "latency_ns", None)
     for key, value in override.items():
         if key == "extends":
             continue
@@ -95,12 +109,54 @@ def load_spec(arch: str, specs_dir: Optional[str] = None) -> Dict[str, Any]:
             f"Spec '{arch}' is missing required keys: {', '.join(missing)}"
         )
 
-    # Derived convenience fields for analyzers
-    data.setdefault("cus_per_xcd", data["num_cus"] // data["num_xcds"])
-    data["cache"].setdefault(
-        "l2_total_bytes", data["cache"]["l2_bytes_per_xcd"] * data["num_xcds"]
-    )
+    # Resolve derived quantities only after all SKU overrides have been applied.
+    for key in ("wavefront_size", "num_cus", "num_xcds", "simds_per_cu"):
+        if not isinstance(data[key], int) or data[key] <= 0:
+            raise ValueError(f"{key} must be a positive integer")
+    if data["num_cus"] % data["num_xcds"]:
+        raise ValueError("num_cus must be divisible by num_xcds for uniform XCDs")
+    data["cus_per_xcd"] = data["num_cus"] // data["num_xcds"]
+    cache, mem = data["cache"], data["mem"]
+    cache["l2_total_bytes"] = cache["l2_bytes_per_xcd"] * data["num_xcds"]
+    for section, keys in (
+        (data, ("clock_ghz", "max_threads_per_wg")),
+        (mem, ("bandwidth_bytes_per_sec", "vgpr_load_bytes_per_lane", "issue_cycles_per_wave")),
+        (cache, ("l2_bandwidth_bytes_per_sec", "l3_bandwidth_bytes_per_sec")),
+        (data["lds"], ("size_bytes", "bytes_per_cycle_per_cu", "write_bytes_per_cycle_per_cu", "direct_to_lds_bytes_per_lane")),
+        (data.get("valu", {}), ("ops_per_cycle_per_cu", "exp_ops_per_cycle_per_cu")),
+    ):
+        for key in keys:
+            if key in section and (not math.isfinite(section[key]) or section[key] <= 0):
+                raise ValueError(f"{key} must be finite and positive")
+    launch = data.get("reduction_launch_us", 0)
+    if not math.isfinite(launch) or launch < 0:
+        raise ValueError("reduction_launch_us must be finite and nonnegative")
+    for key in ("sustained_bw_ratio", "miss_bw_ratio"):
+        if not 0 < mem.get(key, 1.0) <= 1:
+            raise ValueError(f"mem.{key} must be in (0, 1]")
+    for section, prefix in ((mem, ""), (cache, "l2_"), (cache, "l3_")):
+        if prefix + "latency_cycles" not in section:
+            section[prefix + "latency_cycles"] = section[prefix + "latency_ns"] * data["clock_ghz"]
+    for name, dtype in data["dtypes"].items():
+        if not dtype.get("mfma") or any(s[k] <= 0 for s in dtype["mfma"] for k in ("m", "n", "k", "cycles")):
+            raise ValueError(f"Invalid MFMA shapes for {name}")
+        if "tflops" not in dtype and "tops" not in dtype:
+            rate = max(2 * s["m"] * s["n"] * s["k"] / s["cycles"] for s in dtype["mfma"])
+            dtype["tflops"] = rate * data["simds_per_cu"] * data["num_cus"] * data["clock_ghz"] / 1000
+        peak = dtype.get("tflops", dtype.get("tops"))
+        if not math.isfinite(peak) or peak <= 0:
+            raise ValueError(f"Peak throughput must be positive for {name}")
     return data
+
+
+def hbm_bandwidth(hw_spec: Dict[str, Any]) -> float:
+    """HBM rate for predictions. Uncalibrated specs use nameplate bandwidth."""
+    mem = hw_spec["mem"]
+    return mem["bandwidth_bytes_per_sec"] * mem.get("sustained_bw_ratio", 1.0)
+
+
+def max_waves_per_wg(hw_spec: Dict[str, Any]) -> int:
+    return hw_spec.get("max_threads_per_wg", 1024) // hw_spec["wavefront_size"]
 
 
 STORAGE_DTYPE_BYTES: Dict[str, float] = {
@@ -188,12 +244,8 @@ def resolve_problem_dtypes(problem: Any, hw_spec: Dict[str, Any]) -> Dict[str, A
     out_bytes = get_storage_bytes(out_dtype, hw_spec)
 
     is_mixed = (a_base != b_base) or (a_base != mfma_dtype) or (b_base != mfma_dtype)
-    native_mixed_mfma = (
-        hw_spec.get("arch_family") == "CDNA4"
-        and a_base in _F8F6F4_BASE_DTYPES
-        and b_base in _F8F6F4_BASE_DTYPES
-        and mfma_dtype in _F8F6F4_BASE_DTYPES
-    )
+    mixed_types = hw_spec.get("native_mixed_mfma_dtypes", ())
+    native_mixed_mfma = all(t in mixed_types for t in (a_base, b_base, mfma_dtype))
     return {
         "a_dtype": a_dtype,
         "b_dtype": b_dtype,

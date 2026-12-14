@@ -24,13 +24,13 @@ Instead of assuming a fixed pair of overlapping pipes, `ranked_pipes` sorts all 
 ```
 
 This immediately reveals 2-way vs. 3-way contention and maps directly to **HipKittens Section 3.3.2**:
-- **Balanced (`#2 >= 55%` of `#1`) → `8_wave_ping_pong`**: Two 4-wave groups alternate compute (MFMA) and memory (VMEM/LDS) on each SIMD, minimizing barrier stalls.
-- **Imbalanced (`#2 < 55%` of `#1`) → `4_wave_interleave`**: 1 wave per SIMD interleaves instructions dynamically to saturate the single dominant unit with lower register/barrier overhead.
+- For at least eight waves and `#2 >= 55%` of `#1`, suggest ping-pong. Otherwise suggest interleaving at the configured wave count. These are scheduling heuristics, not hardware guarantees.
+- `structural_cycles_per_iteration` sums raw dominant-pipe cycles across dispatch rounds. `scheduled_cycles_per_iteration` adds the modeled overlap, contention and startup effects. The last round is charged only for available WGs, rounding MFMA work to whole SIMD batches.
 
 ## Tuning Guidance for Agents
 
 - **VMEM is #1**: Increase tile size ($`B_M, B_N`$), tune HipKittens `(W, C)` to eliminate HBM cache spills, or use Split-K if CU-starved.
 - **LDS is #1 or close to #1**: Verify `lds_mode="auto"` bypasses non-shared operands, enable `lds_swizzle`, balance `waves_m × waves_n`, or grow `block_m`/`block_n`.
 - **VALU is #1**: Vectorize/fuse VALU ops or increase tile size so MFMA work ($`O(B_M B_N B_K)`$) outgrows VALU work.
-- **VMEM latency exposed (Little's Law)**: A CU needs `BDP = BW_CU × latency` bytes in flight to keep VMEM saturated. Both **occupancy (`wgs_per_cu`)** and **prefetch depth (`num_stages`)** contribute multiplicatively (`in_flight_slots = wgs_per_cu × num_stages - 1`). Raise `wgs_per_cu` (preferred when VGPRs/LDS are tight) or `num_stages` until `hidden_vmem_cycles >= effective_vmem_latency_cycles`.
+- **VMEM latency exposed (Little's Law)**: `in_flight_slots = active_wgs_per_cu × useful_num_stages - 1`. The configured depth still costs storage. `required_num_stages` is a steady-state estimate; `recommended_num_stages` is bounded by the loop length. `loop_limited` means prefetch depth alone cannot hide latency.
 

@@ -40,9 +40,9 @@ def analyze_lds(
     # depth of the bypassed operand. If the entire masked A slice across K fits statically in LDS
     # (e.g. 5 KB xq in decode), LDS holds it statically (1 buffer, NOT multiplied by num_stages)!
     k_per_split = cdiv(problem.K, config.ksplit)
-    avg_m = problem.avg_m_per_active_expert
-    eff_bm = avg_m / cdiv(avg_m, config.block_m)
-    eff_bn = problem.N / cdiv(problem.N, config.block_n)
+    # The allocation must fit the largest tile, not the mean across experts/edges.
+    eff_bm = min(config.block_m, problem.M if problem.shared_experts else max(problem.resolve_routed_expert_tokens()))
+    eff_bn = min(config.block_n, problem.N)
     static_lds = False
     if resolved_mode == "a_only":
         full_a_slice = eff_bm * k_per_split * a_bytes

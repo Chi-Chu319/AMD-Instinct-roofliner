@@ -50,8 +50,8 @@ def analyze_cache(
     total_rounds = cdiv(total_wgs, max(1, num_xcds * cus_per_xcd * config.wgs_per_cu))
     eff_bm = problem.total_routed_tokens / max(1, total_m_tiles)
     eff_bn = problem.N / num_pid_n
-    k_win = config.block_k * max(1, config.num_stages)
     k_per_split = cdiv(problem.K, max(1, config.ksplit))
+    k_win = min(k_per_split, config.block_k * config.num_stages)
 
     use_sorted_moe = bool(problem.moe_sorted and problem.is_moe)
     if use_sorted_moe:
@@ -99,19 +99,22 @@ def analyze_cache(
     l3_round_fit = min(1.0, l3_bytes / l3_full_k_chip) if l3_full_k_chip > 0 else 1.0
 
     # 2. Separate A and B compulsory + duplicated pools via shared set-based cache calculator
-    # --- Pool A (Activations): unique M tokens compulsory; shared across (top_k + shared) experts & num_pid_n ---
-    a_compulsory = problem.M * problem.K * a_bytes
-    a_wg_vmem = num_pid_n * problem.total_routed_tokens * problem.K * a_bytes
+    # Only the input projection can share activations across experts.
+    a_lds, b_lds, _ = config.resolve_lds_operands()
+    a_loads = 1 if a_lds else config.waves_n
+    b_loads = 1 if b_lds else config.waves_m
+    a_compulsory = problem.input_rows * problem.K * a_bytes
+    a_wg_vmem = num_pid_n * problem.total_routed_tokens * problem.K * a_bytes * a_loads
     a_dup = max(0.0, a_wg_vmem - a_compulsory)
 
     # --- Pool B (Weights): exact per-expert M-tile passes for routed experts + shared experts ---
     one_expert_b = problem.N * problem.K * b_bytes
     b_routed_compulsory = active_routed * one_expert_b
-    b_routed_wg_vmem = routed_m_tiles_total * one_expert_b
+    b_routed_wg_vmem = routed_m_tiles_total * one_expert_b * b_loads
     b_routed_dup = max(0.0, b_routed_wg_vmem - b_routed_compulsory)
 
     b_shared_compulsory = shared_experts * one_expert_b
-    b_shared_wg_vmem = shared_experts * num_pid_m_shared * one_expert_b if shared_experts > 0 else 0.0
+    b_shared_wg_vmem = shared_experts * num_pid_m_shared * one_expert_b * b_loads
     b_shared_dup = max(0.0, b_shared_wg_vmem - b_shared_compulsory)
 
     b_compulsory = b_routed_compulsory + b_shared_compulsory
@@ -125,15 +128,16 @@ def analyze_cache(
         + (b_shared_compulsory if b_shared_dup > 0.0 else 0.0)
     )
 
-    experts_per_tok = problem.top_k + shared_experts
+    experts_per_tok = problem.total_routed_tokens / problem.input_rows
     a_peers_same_exp = 1.0 / max(1e-9, 1.0 - wc["spatial_l2_a"]) if wc["spatial_l2_a"] < 1.0 else float(slots_same_k)
     tok_exp_on_xcd = experts_per_tok if a_compulsory <= l2_xcd else min(experts_per_tok, exp_concurrent_xcd)
-    a_l2_fanout = max(1.0, a_peers_same_exp * tok_exp_on_xcd)
+    a_l2_fanout = max(1.0, a_peers_same_exp * tok_exp_on_xcd * a_loads)
     a_spatial_l2 = max(0.0, 1.0 - 1.0 / a_l2_fanout)
 
     a_l2_bytes, a_l3_bytes, a_spill_bytes = compute_operand_cache_splits(
         dup_bytes=a_dup,
         compulsory_bytes=a_compulsory,
+        extra_xcd_copy_bytes=wc["extra_xcd_copies_a"] * eff_bm * k_per_split * a_bytes,
         spatial_l2=a_spatial_l2,
         l2_carry=wc["l2_carry_a"],
         spatial_l3=wc["spatial_l3_a"],
@@ -152,7 +156,8 @@ def analyze_cache(
     b_routed_l2_bytes, b_routed_l3_bytes, b_routed_spill_bytes = compute_operand_cache_splits(
         dup_bytes=b_routed_dup,
         compulsory_bytes=b_routed_compulsory,
-        spatial_l2=wc["spatial_l2_b"],
+        extra_xcd_copy_bytes=wc["extra_xcd_copies_b"] * eff_bn * k_per_split * b_bytes,
+        spatial_l2=1 - (1 - wc["spatial_l2_b"]) / b_loads,
         l2_carry=wc["l2_carry_b"],
         spatial_l3=wc["spatial_l3_b"],
         l3_carry=wc["l3_carry_b"],
@@ -176,7 +181,8 @@ def analyze_cache(
         b_shared_l2_bytes, b_shared_l3_bytes, b_shared_spill_bytes = compute_operand_cache_splits(
             dup_bytes=b_shared_dup,
             compulsory_bytes=b_shared_compulsory,
-            spatial_l2=wc_sh["spatial_l2_b"],
+            extra_xcd_copy_bytes=wc_sh["extra_xcd_copies_b"] * eff_bn * k_per_split * b_bytes,
+            spatial_l2=1 - (1 - wc_sh["spatial_l2_b"]) / b_loads,
             l2_carry=wc_sh["l2_carry_b"],
             spatial_l3=wc_sh["spatial_l3_b"],
             l3_carry=wc_sh["l3_carry_b"],
@@ -229,9 +235,9 @@ def analyze_cache(
 
     warnings: List[str] = []
     if num_xcds > 1 and config.pid_traversal != "xcd_chunked" and total_wgs >= num_xcds:
-        warnings.append(f"Traversal '{config.pid_traversal}' is not XCD-aware; 'xcd_chunked' (W, C) improves L2/LLC.")
+        warnings.append(f"Compare '{config.pid_traversal}' against 'xcd_chunked' for L2/LLC reuse.")
     if config.pid_traversal == "xcd_chunked" and llc_coh < 0.35 and total_wgs >= num_xcds * 8:
-        warnings.append(f"chunk_size C={config.chunk_size} is too large (LLC coherence={llc_coh:.2f}); reduce C to ~16-64.")
+        warnings.append(f"Low cross-XCD reuse at C={config.chunk_size} (LLC coherence={llc_coh:.2f}); compare other chunk sizes.")
     if l2_ws_xcd > l2_xcd:
         warnings.append(f"L2 working set/XCD ({l2_ws_xcd / 1e6:.2f} MB) > L2 slice ({l2_xcd / 1e6:.2f} MB).")
     if problem.is_moe and b_routed_dup == 0.0 and config.pid_traversal == "col_major":
@@ -241,6 +247,7 @@ def analyze_cache(
         )
 
     return {
+        "wave_loads": {"a": a_loads, "b": b_loads},
         "traversal": {
             "policy": config.pid_traversal,
             "window_m": eff_w,

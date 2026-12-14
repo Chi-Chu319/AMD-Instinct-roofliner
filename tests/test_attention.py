@@ -8,6 +8,8 @@ import sys
 import unittest
 
 from analyzers.attention import AttentionKernelConfig, AttentionProblemSpec, analyze_attention
+from analyzers.core.dispatch_sim import simulate_attention_dispatch
+from analyzers.core.remappers import remap_attn_hw_slot, remap_attn_slot
 from renderers.attention import render_attention_analysis, render_attention_optimization
 from optimizers.attn_optimizer import optimize_attention
 
@@ -39,6 +41,63 @@ class TestAttentionEngine(unittest.TestCase):
         self.assertLess(lc_naive["workgroup"]["kv_loop"]["min_xcd_work_ratio"], 0.2)
         self.assertEqual(lc_bal["workgroup"]["kv_loop"]["max_xcd_work_ratio"], 1.0)
         self.assertEqual(lc_bal["workgroup"]["kv_loop"]["min_xcd_work_ratio"], 1.0)
+
+        zig = analyze_attention(prob_lc, AttentionKernelConfig(128, 64, causal_schedule="zig_zag"), arch="gfx950")
+        self.assertEqual(zig["workgroup"]["kv_loop"]["xcd_work_ratios"], [1.0] * 8)
+        self.assertEqual(zig["summary"]["causal_imbalance_factor"], 1.0)
+        self.assertEqual(zig["cache"]["xcd_mapping"]["xcd_kv_locality"], 1 / 8)
+        self.assertEqual(lc_bal["cache"]["xcd_mapping"]["xcd_kv_locality"], 1.0)
+        self.assertGreater(lc_bal["cache"]["memory_hierarchy"]["frac_l2"], zig["cache"]["memory_hierarchy"]["frac_l2"])
+
+    def test_zigzag_dispatch_preserves_symmetric_pairs(self) -> None:
+        expected = [[0, 15, 4, 11], [1, 14, 5, 10], [2, 13, 6, 9], [3, 12, 7, 8]]
+        for xcd, blocks in enumerate(expected):
+            slots = [remap_attn_hw_slot(xcd, s, 1, 1, 16, 1, "zig_zag", 4, 3) for s in range(5)]
+            self.assertEqual(slots, [(0, q) for q in blocks] + [None])
+
+    def test_odd_pairs_splits_and_remainder_heads(self) -> None:
+        # Three XCDs, two GQA groups, two splits. The middle Q block runs once.
+        for schedule, heads in (("zig_zag", 2), ("xcd_head_balanced", 5)):
+            expected = [[] for _ in range(3)]
+            pair_id = 0
+            for head in range(heads):
+                for _ in range(2):
+                    for split in range(2):
+                        if schedule == "xcd_head_balanced" and head < 3:
+                            expected[head].extend((head, split, q) for q in reversed(range(7)))
+                        else:
+                            for pair in ((0, 6), (1, 5), (2, 4), (3,)):
+                                expected[pair_id % 3].extend((head, split, q) for q in pair)
+                                pair_id += 1
+            for xcd, coords in enumerate(expected):
+                actual = [remap_attn_slot(xcd, s, heads, 2, 7, 2, schedule, 3, 5)
+                          for s in range(len(coords) + 1)]
+                self.assertEqual(actual, coords + [None])
+
+            # 7 Q blocks of 64, KV split at 224, KV tiles of 32.
+            visits = (2, 4, 6, 7, 7, 7, 7, 0, 0, 0, 1, 3, 5, 7)
+            work = [sum(visits[s * 7 + q] for _, s, q in coords) for coords in expected]
+            from specs.loader import load_spec
+            spec = load_spec("gfx950")
+            spec.update(num_xcds=3, num_cus=15, cus_per_xcd=5)
+            problem = AttentionProblemSpec(1, heads * 2, heads, 448, 448, 64, causal=True)
+            cfg = AttentionKernelConfig(64, 32, split_kv=2, causal_schedule=schedule)
+            report = analyze_attention(problem, cfg, hw_spec=spec)
+            self.assertEqual(report["workgroup"]["kv_loop"]["xcd_work_ratios"],
+                             [round(w * 3 / sum(work), 3) for w in work])
+
+            # Enumerate tile identities independently, including a window cutting a pair.
+            sim = simulate_attention_dispatch(heads, 2, 7, 2, schedule, 3, 5, kv_visits=visits)
+            windows = []
+            for start in (0, 5):
+                windows.append([[(h, s, t) for h, s, q in coords[start:start + 5]
+                                 for t in range(visits[s * 7 + q])] for coords in expected])
+            first, second = windows
+            local = sum(len(set(row)) for row in first)
+            self.assertAlmostEqual(sim["spatial_l2_kv"], 1 - local / sum(map(len, first)))
+            self.assertAlmostEqual(sim["spatial_l3_kv"], 1 - len(set().union(*first)) / local)
+            overlap = sum(len(set(a).intersection(b)) for a, b in zip(first, second))
+            self.assertAlmostEqual(sim["l2_carry_kv"], overlap / sum(len(set(row)) for row in second))
 
     def test_cross_attention_different_seqlens(self) -> None:
         prob = AttentionProblemSpec(batch=2, num_q_heads=32, num_kv_heads=8, seqlen_q=512, seqlen_kv=4096, head_dim=128, causal=False, dtype="fp8")

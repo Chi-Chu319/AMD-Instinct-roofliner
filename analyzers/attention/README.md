@@ -8,7 +8,11 @@ ASM-level forward-pass FlashAttention roofline model for AMD CDNA3 (`gfx942`) an
 - **Cross-Attention / Decode / Chunked Prefill**: `seqlen_q` and `seqlen_kv` are independent.
 - **Causal Attention & XCD-per-Head Load Balancing**:
   - Bottom-right aligned causal mask computes exact active fraction (e.g., `~0.5` for self-attention prefill, `1.0` for `Sq=1` decode).
-  - `causal_schedule="xcd_head_balanced"` assigns balanced KV head(s) per XCD so every XCD runs the exact same causal work distribution (eliminating up to `2×` causal tail stragglers seen under `naive` scheduling) while keeping each head's KV tiles hot inside that XCD's 4 MB L2.
+  - Useful FLOPs count valid scores. Scheduling and KV traffic instead count the tiles visited by the last valid query in each block, separately per KV split. Diagonal tiles still execute full MFMAs; memory traffic excludes rows past the end of the split.
+  - `causal_schedule="zig_zag"` assigns symmetric Q blocks `(q, Q-1-q)` together to one XCD, then assigns the next pair to the next XCD. Pairs never cross a head, query group or KV split. An odd middle block runs once. Uneven tails and split lengths can still cause imbalance.
+  - `causal_schedule="xcd_head_balanced"` pins equal numbers of whole KV heads per XCD in reverse Q order and uses the same paired zigzag for remaining heads. Both policies can balance work, but pinning avoids replicating a head across private L2 caches.
+  - `xcd_work_ratios` compares assigned KV tile counts to the XCD mean. `xcd_kv_locality` measures head concentration in the first dispatch window, not the L2 hit rate. For causal reuse, workgroups on the same head and split access overlapping KV prefixes: total requests sum their lengths, while distinct tiles use the longest prefix.
+  - `waves_d > 1` assumes independent D partitions: each repeats QK and score softmax while PV output columns are divided among partitions.
 - **MLA / Shared-KV Simulation (`v_dtype="none"`)**:
   - Setting `--v-dtype none` sets `V` storage to **0 bytes** across HBM, L3/MALL, L2, LDS, and VMEM while keeping full `P @ V` MFMA compute at `head_dim` (e.g., DeepSeek-style `Hq=128, Hkv=1, D=576, v_dtype=none`!).
 - **Online Softmax VALU Model (`--softmax-exp on|off`)**:

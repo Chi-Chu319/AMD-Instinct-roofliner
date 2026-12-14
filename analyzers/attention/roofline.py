@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict
 
 from analyzers.attention.types import AttentionKernelConfig, AttentionProblemSpec
+from analyzers.core.roofline import roofline_bounds
 from specs.loader import resolve_attention_dtypes
 from utils import cdiv
 
@@ -33,15 +34,6 @@ def analyze_attention_roofline(
     q_b, k_b, v_b = dt["q_bytes"], dt["k_bytes"], dt["v_bytes"]
     out_b, acc_b = dt["out_bytes"], dt["acc_bytes"]
 
-    peak_tflops = float(dt["mfma_spec"]["tflops"])
-    hbm_bw = float(hw_spec["mem"]["bandwidth_bytes_per_sec"])
-    l3_bw = float(hw_spec["cache"]["l3_bandwidth_bytes_per_sec"])
-    l2_bw = float(hw_spec["cache"]["l2_bandwidth_bytes_per_sec"])
-
-    ridge_hbm_peak = (peak_tflops * 1e12) / hbm_bw
-    ridge_l3 = (peak_tflops * 1e12) / l3_bw
-    ridge_l2 = (peak_tflops * 1e12) / l2_bw
-
     causal_frac = problem.causal_active_fraction
     qk_flops = 2.0 * problem.batch * problem.num_q_heads * problem.seqlen_q * problem.seqlen_kv * problem.head_dim * causal_frac
     total_flops = 2.0 * qk_flops
@@ -54,7 +46,7 @@ def analyze_attention_roofline(
 
     split_kv_extra_bytes = (
         problem.batch * problem.num_q_heads * problem.seqlen_q
-        * (config.split_kv * (problem.head_dim * acc_b + 4.0) + problem.head_dim * out_b)
+        * 2 * config.split_kv * (problem.head_dim * acc_b + 4.0)
         if config.split_kv > 1
         else 0.0
     )
@@ -69,20 +61,8 @@ def analyze_attention_roofline(
     kv_split = cdiv(problem.seqlen_kv, config.split_kv)
     n_pad_eff = problem.seqlen_kv / (cdiv(kv_split, config.block_n) * config.block_n * config.split_kv)
 
-    t_comp_us = (total_flops / (peak_tflops * 1e12)) * 1e6
-    t_mem_us = (ideal_total_bytes / hbm_bw) * 1e6
-    t_roof_us = max(t_comp_us, t_mem_us)
-    roof_tflops = (total_flops / (t_roof_us * 1e-6)) / 1e12 if t_roof_us > 0 else 0.0
-
-    if ai_problem < 0.85 * ridge_hbm_peak:
-        regime = "memory_bound"
-    elif ai_problem > 1.15 * ridge_hbm_peak:
-        regime = "compute_bound"
-    else:
-        regime = "balanced"
-
     return {
-        "problem_regime": regime,
+        **roofline_bounds(total_flops, ideal_total_bytes, dt["mfma_spec"]["tflops"], hw_spec),
         "gqa_ratio": problem.gqa_ratio,
         "gqa_packed_heads": pack_h,
         "is_cross_attention": problem.is_cross_attention,
@@ -110,27 +90,9 @@ def analyze_attention_roofline(
             "problem_flops_per_byte": round(ai_problem, 2),
             "tile_flops_per_byte": round(ai_tile, 2),
         },
-        "ridge_points": {
-            "hbm_peak": round(ridge_hbm_peak, 2),
-            "hbm_achievable": round(ridge_hbm_peak, 2),
-            "l3_mall": round(ridge_l3, 2),
-            "l2": round(ridge_l2, 2),
-        },
-        "hardware_ceilings": {
-            "peak_tflops": peak_tflops,
-            "achievable_tflops": round(peak_tflops, 2),
-            "hbm_peak_bw_bytes_per_sec": hbm_bw,
-            "hbm_achievable_bw_bytes_per_sec": hbm_bw,
-        },
         "padding_efficiency": {
             "m": round(m_pad_eff, 4),
             "n": round(n_pad_eff, 4),
             "total": round(m_pad_eff * n_pad_eff, 4),
-        },
-        "ideal_roofline": {
-            "compute_time_us": round(t_comp_us, 3),
-            "memory_time_us": round(t_mem_us, 3),
-            "roofline_time_us": round(t_roof_us, 3),
-            "roofline_tflops": round(roof_tflops, 2),
         },
     }

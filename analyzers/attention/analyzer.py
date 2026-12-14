@@ -11,6 +11,7 @@ from analyzers.attention.registers import analyze_attention_registers
 from analyzers.attention.roofline import analyze_attention_roofline
 from analyzers.attention.types import AttentionKernelConfig, AttentionProblemSpec
 from analyzers.attention.workgroup import analyze_attention_workgroup
+from analyzers.core.roofline import estimate_performance
 from specs.loader import load_spec
 
 
@@ -25,7 +26,7 @@ def analyze_attention(
 
     roofline = analyze_attention_roofline(problem, config, spec)
     workgroup = analyze_attention_workgroup(problem, config, spec)
-    registers = analyze_attention_registers(problem, config, spec)
+    registers = analyze_attention_registers(problem, config, spec, workgroup["cu_mapping"]["active_wgs_per_cu"])
     lds = analyze_attention_lds(problem, config, spec)
     cache = analyze_attention_cache(problem, config, spec, wg_report=workgroup)
     pipeline = analyze_attention_pipeline(problem, config, spec, lds, cache, registers, workgroup)
@@ -47,35 +48,27 @@ def analyze_attention(
     )
 
     clock_ghz = float(spec["clock_ghz"])
-    rounds = int(workgroup["cu_mapping"]["dispatch_rounds"])
     avg_kv_iters = float(workgroup["kv_loop"]["avg_kv_iters"])
     causal_imb = float(workgroup["kv_loop"]["causal_imbalance_factor"])
-    eff_cyc = float(pipeline["scheduling"]["effective_cycles_per_cu_per_kv_step"])
     split_kv_us = float(workgroup["split_kv"]["estimated_overhead_us"])
 
-    kernel_us = (rounds * avg_kv_iters * eff_cyc * causal_imb) / (clock_ghz * 1e3)
-
-    hbm_bw = float(roofline["hardware_ceilings"]["hbm_peak_bw_bytes_per_sec"])
-    o_write_us = (float(roofline["bytes"]["o_bytes"]) / hbm_bw) * 1e6
-    vmem_decomp_us = float(cache["vmem_decomposition"]["total_vmem_time_us"]) + o_write_us
-
-    peak_tflops = float(roofline["hardware_ceilings"]["peak_tflops"])
-    total_flops = float(roofline["total_flops"])
-    est_time_us = max(kernel_us, vmem_decomp_us) + split_kv_us
-    est_tflops = (total_flops / (est_time_us * 1e-6)) / 1e12 if est_time_us > 0 else 0.0
-
-    ideal_tflops = float(roofline["ideal_roofline"]["roofline_tflops"])
-    roof_eff = min(1.0, est_tflops / ideal_tflops) if ideal_tflops > 0 else 0.0
-    peak_eff = min(1.0, est_tflops / peak_tflops) if peak_tflops > 0 else 0.0
+    timing = estimate_performance(roofline, cache, pipeline, avg_kv_iters * causal_imb, clock_ghz,
+                                  roofline["bytes"]["o_bytes"], split_kv_us)
+    compute_us = roofline["ideal_roofline"]["compute_time_us"]
+    main_us = max(timing["pipeline_time_us"], timing["transfer_time_us"], compute_us)
 
     if not feasible:
         bottleneck = "infeasible_resource_constraint"
+    elif split_kv_us > main_us:
+        bottleneck = "split_kv_reduction"
+    elif compute_us == main_us:
+        bottleneck = "peak_compute"
+    elif timing["transfer_time_us"] >= timing["pipeline_time_us"]:
+        bottleneck = "hbm_and_cache_bandwidth"
     elif workgroup["cu_mapping"]["cu_utilization"] < 0.75:
         bottleneck = "cu_underutilization"
     elif causal_imb > 1.15:
         bottleneck = "causal_load_imbalance"
-    elif vmem_decomp_us >= kernel_us and roofline["problem_regime"] == "memory_bound":
-        bottleneck = "hbm_and_cache_bandwidth"
     else:
         bottleneck = f"pipeline_{pipeline['dominant_pipe']}"
 
@@ -107,12 +100,8 @@ def analyze_attention(
             "causal_imbalance_factor": causal_imb,
             "occupancy_limiter": occ_limiter,
             "max_wgs_per_cu": max_wgs_cu,
-            "effective_waves_per_cu": min(config.wgs_per_cu, max_wgs_cu) * config.waves_per_wg,
-            "estimated_time_us": round(est_time_us, 3),
-            "estimated_tflops": round(est_tflops, 2),
-            "ideal_roofline_tflops": round(ideal_tflops, 2),
-            "roofline_efficiency": round(roof_eff, 4),
-            "peak_compute_efficiency": round(peak_eff, 4),
+            "effective_waves_per_cu": min(workgroup["cu_mapping"]["active_wgs_per_cu"], max_wgs_cu) * config.waves_per_wg,
+            **timing,
             "warnings_count": len(warnings),
             "warnings": warnings,
         },

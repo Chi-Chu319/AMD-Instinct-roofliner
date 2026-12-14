@@ -89,7 +89,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ana.add_argument("--waves-k", type=int, default=1, help="In-WG wave Split-K reduced in LDS (zero HBM Split-K)")
     p_ana.add_argument("--wgs-per-cu", type=int, default=1)
     p_ana.add_argument("--num_stages", "--num-stages", dest="num_stages", type=int, default=2)
-    p_ana.add_argument("--k-unroll", type=int, default=2)
+    p_ana.add_argument("--k-unroll", type=int, default=None,
+                       help="Deprecated: override automatic LDS fragment buffering (1=single, >=2=double where possible)")
     p_ana.add_argument("--ksplit", type=int, default=1)
     p_ana.add_argument("--pid-traversal", choices=KernelConfig.VALID_TRAVERSALS, default="xcd_chunked")
     p_ana.add_argument("--group-size-m", "--window-m", dest="group_size_m", type=int, default=8, help="Window height W (HipKittens Alg. 1)")

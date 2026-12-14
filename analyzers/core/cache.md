@@ -12,6 +12,8 @@ Every unique byte of $A$ and $B$ must cross HBM at least once (**compulsory load
 
 ## Additive VMEM Transfer Time Model
 
+LDS bypass uses one independent load per consuming wave. The extra requests enter the duplicate pool, not the compulsory HBM count. When the sampled dispatch window touches a tile on several XCDs, each extra private L2 copy needs a fill from L3 or HBM, even if the whole tensor fits. This is a lower bound on cold misses from a bounded window, not a full cache trace.
+
 Total global demand $`D_{\text{vmem}} = D_{\text{compulsory}} + D_{\text{dup}}`$ splits into 4 disjoint byte buckets:
 
 ```math

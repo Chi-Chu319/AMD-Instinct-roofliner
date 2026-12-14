@@ -45,9 +45,17 @@ def compute_vmem_issue_cycles(
     simds_per_cu = int(hw_spec["simds_per_cu"])
     d2lds_b_lane = int(hw_spec["lds"].get("direct_to_lds_bytes_per_lane", 16))
     d2lds_b_inst = wave_size * d2lds_b_lane
-    vgpr_b_inst = wave_size * 16  # buffer_load_dwordx4
+    mem = hw_spec["mem"]
+    vgpr_b_inst = wave_size * mem.get("vgpr_load_bytes_per_lane", 16)
 
     insts_cu = wgs_per_cu * (
-        (d2lds_bytes_per_wg / d2lds_b_inst) + (vgpr_load_bytes_per_wg / vgpr_b_inst)
+        math.ceil(d2lds_bytes_per_wg / d2lds_b_inst) + math.ceil(vgpr_load_bytes_per_wg / vgpr_b_inst)
     )
-    return (insts_cu * 4.0) / simds_per_cu, d2lds_b_lane
+    return (insts_cu * mem.get("issue_cycles_per_wave", 4)) / simds_per_cu, d2lds_b_lane
+
+
+def reduction_cycles(partial_bytes: float, hw_spec: Dict[str, Any]) -> float:
+    """Each partial is written to LDS and read once, potentially at different rates."""
+    lds = hw_spec["lds"]
+    read_bw = lds["bytes_per_cycle_per_cu"]
+    return partial_bytes / read_bw + partial_bytes / lds.get("write_bytes_per_cycle_per_cu", read_bw)

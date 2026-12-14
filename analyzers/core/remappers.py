@@ -6,6 +6,8 @@ CK / ASM kernels on CDNA3/CDNA4 multi-XCD GPUs.
 
 from __future__ import annotations
 
+from functools import lru_cache
+from math import gcd
 from typing import Optional, Tuple
 
 
@@ -89,6 +91,33 @@ def remap_gemm_hw_slot(
     return swizzled_pid_to_mn(swiz_pid, num_pid_m, num_pid_n, window_m, serpentine=serpentine)
 
 
+@lru_cache(maxsize=128)
+def zigzag_pairs(num_q_blocks: int) -> Tuple[Tuple[int, ...], ...]:
+    """Indivisible XCD assignment units within one query group and KV split."""
+    return tuple(
+        (q, num_q_blocks - 1 - q) if q != num_q_blocks - 1 - q else (q,)
+        for q in range((num_q_blocks + 1) // 2)
+    )
+
+
+@lru_cache(maxsize=128)
+def _zigzag_cycle(num_q_blocks: int, num_xcds: int) -> Tuple[int, Tuple[Tuple[int, ...], ...]]:
+    """Invert the pair stripe for one repeating set of (head, group, split) streams.
+
+    Store logical offsets in local slot order. An odd middle block occupies just
+    one slot, so there are no holes even when a dispatch window spans streams.
+    """
+    pairs = zigzag_pairs(num_q_blocks)
+    period = num_xcds // gcd(len(pairs), num_xcds)
+    slots = [[] for _ in range(num_xcds)]
+    for stream in range(period):
+        for i, pair in enumerate(pairs):
+            xcd = (stream * len(pairs) + i) % num_xcds
+            for q in pair:
+                slots[xcd].append(stream * num_q_blocks + q)
+    return period * num_q_blocks, tuple(tuple(s) for s in slots)
+
+
 def remap_attn_hw_slot(
     xcd: int,
     local_slot: int,
@@ -103,55 +132,42 @@ def remap_attn_hw_slot(
     """Map an Attention hardware slot (xcd, local_slot) -> (kv_head, q_blk).
 
     - 'naive': AMD SPI default contiguous chunk dispatch across linear (kv_head, q_group, split, q_blk).
-    - 'zig_zag': Symmetric q <-> (Q-1-q) pairs striped across XCDs.
+    - 'zig_zag': Stripe whole symmetric pairs, not individual WGs, across XCDs.
     - 'xcd_head_balanced': Whole KV heads pinned to xcd = kv_head % num_xcds with reverse-Q;
       remainder heads (< num_xcds or total_kv_heads % num_xcds) folded symmetrically across XCDs.
     """
-    wgs_per_kv = max(1, q_groups_per_kv * num_q_blocks * split_kv)
-    total_wgs = total_kv_heads * wgs_per_kv
-    if total_wgs <= 0:
+    coord = remap_attn_slot(xcd, local_slot, total_kv_heads, q_groups_per_kv, num_q_blocks,
+                            split_kv, schedule, num_xcds, spi_chunk)
+    return (coord[0], coord[2]) if coord is not None else None
+
+
+def remap_attn_slot(
+    xcd: int, local_slot: int, total_kv_heads: int, q_groups_per_kv: int,
+    num_q_blocks: int, split_kv: int, schedule: str, num_xcds: int, spi_chunk: int,
+) -> Optional[Tuple[int, int, int]]:
+    """Map a slot to (KV head, KV split, Q block) for cache coverage."""
+    wgs_per_kv = q_groups_per_kv * num_q_blocks * split_kv
+    if not wgs_per_kv or not total_kv_heads:
         return None
 
     if schedule == "naive":
         c = max(1, spi_chunk)
         pid = ((local_slot // c) * num_xcds + xcd) * c + (local_slot % c)
-        if pid >= total_wgs:
+    else:
+        pinned = total_kv_heads // num_xcds if schedule == "xcd_head_balanced" else 0
+        if local_slot < pinned * wgs_per_kv:
+            head, offset = divmod(local_slot, wgs_per_kv)
+            stream, q = divmod(offset, num_q_blocks)
+            return head * num_xcds + xcd, stream % split_kv, num_q_blocks - 1 - q
+
+        # Pure zigzag and unpinned remainder heads use the same pair stripe.
+        if pinned * num_xcds == total_kv_heads:
             return None
-        kv_head = pid // wgs_per_kv
-        q_blk = (pid % wgs_per_kv) % num_q_blocks
-        return kv_head, q_blk
+        stride, slots = _zigzag_cycle(num_q_blocks, num_xcds)
+        cycle, slot = divmod(local_slot - pinned * wgs_per_kv, len(slots[xcd]))
+        pid = pinned * num_xcds * wgs_per_kv + cycle * stride + slots[xcd][slot]
 
-    if schedule == "zig_zag":
-        # Pairs (q, Q-1-q) striped round-robin across XCDs (2 WGs per pair)
-        pid = local_slot * num_xcds + xcd
-        if pid >= total_wgs:
-            return None
-        kv_head = pid // wgs_per_kv
-        rem = (pid % wgs_per_kv) % num_q_blocks
-        q_blk = (rem // 2) if (rem % 2 == 0) else (num_q_blocks - 1 - rem // 2)
-        return kv_head, q_blk
-
-    # "xcd_head_balanced"
-    whole_kv = (total_kv_heads // num_xcds) * num_xcds
-    rem_kv = total_kv_heads - whole_kv
-    heads_on_xcd = whole_kv // num_xcds
-    whole_slots_per_xcd = heads_on_xcd * wgs_per_kv
-
-    if local_slot < whole_slots_per_xcd:
-        h_idx = local_slot // wgs_per_kv
-        kv_head = h_idx * num_xcds + xcd
-        q_fwd = (local_slot % wgs_per_kv) % num_q_blocks
-        q_blk = num_q_blocks - 1 - q_fwd  # reverse-Q heavy-first
-        return kv_head, q_blk
-
-    if rem_kv <= 0:
+    if pid >= total_kv_heads * wgs_per_kv:
         return None
-    # Fold remainder heads symmetrically across all XCDs
-    rem_local = local_slot - whole_slots_per_xcd
-    rem_pid = rem_local * num_xcds + xcd
-    if rem_pid >= rem_kv * wgs_per_kv:
-        return None
-    kv_head = whole_kv + (rem_pid // wgs_per_kv)
-    rem = (rem_pid % wgs_per_kv) % num_q_blocks
-    q_blk = (rem // 2) if (rem % 2 == 0) else (num_q_blocks - 1 - rem // 2)
-    return kv_head, q_blk
+    stream, q = divmod(pid, num_q_blocks)
+    return pid // wgs_per_kv, stream % split_kv, q
