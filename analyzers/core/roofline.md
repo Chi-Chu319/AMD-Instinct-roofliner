@@ -12,7 +12,7 @@ For dense GEMM and MoE, let `R = M * (top_k + shared_experts)` count all token-e
   ```math
   B_{\text{ideal}} = (M \cdot K) b_A + (E_{\text{active}} \cdot N \cdot K) b_B + (R \cdot N) b_{\text{out}}
   ```
-  This is the standard case. `gate_up_swiglu` writes `R * N/2` elements. `down_reduce` reads `R * K` distinct intermediate elements and writes `M * N` reduced elements. Each active expert owns an independent weight matrix. MX storage counts one extra scale byte per 32 elements.
+  This is the standard case. `gate_up_swiglu` writes `R * N/2` elements. Both down projections read `R * K` distinct intermediate elements. Use `down` for `R * N` outputs before a separate reduction (not included here), or `down_reduce` for `M * N` outputs after a fused reduction. Each active expert owns an independent weight matrix. MX storage counts one extra scale byte per 32 elements.
 - **Split reductions**: The ideal bound excludes workspace. Extra traffic is twice the partial buffer size (write then read); the final output is written just once. Split-KV partials include an FP32 normalizer per query row per split.
 - **Problem AI**: $`\text{AI}_{\text{problem}} = \frac{\text{Total FLOPs}}{B_{\text{ideal}}}`$
 

@@ -85,6 +85,22 @@ class TestPredictionContract(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ProblemSpec(**args, expert_token_counts=counts)
 
+    def test_moe_down_writes_one_row_per_assignment(self):
+        args = dict(M=33, N=128, K=256, num_experts=3, top_k=2, shared_experts=1,
+                    expert_token_counts=(30, 21, 15), dtype="fp8", out_dtype="bf16")
+        cfg = KernelConfig(16, 128, 128, waves_m=1, waves_n=4)
+        down = analyze(ProblemSpec(**args, moe_stage="down"), cfg)
+        reduced = analyze(ProblemSpec(**args, moe_stage="down_reduce"), cfg)
+        # 66 routed + 33 shared assignments, before padding each expert to whole tiles.
+        for report in (down, reduced):
+            self.assertEqual(report["roofline"]["total_flops"], 2 * 99 * 128 * 256)
+            self.assertEqual(report["roofline"]["bytes"]["a_bytes"], 99 * 256)
+            self.assertEqual(report["cache"]["operand_pools"]["a"]["compulsory_bytes"], 99 * 256)
+        self.assertEqual(down["roofline"]["bytes"]["c_bytes"], 99 * 128 * 2)
+        self.assertEqual(reduced["roofline"]["bytes"]["c_bytes"], 33 * 128 * 2)
+        self.assertAlmostEqual(down["summary"]["transfer_time_us"] - reduced["summary"]["transfer_time_us"],
+                               (99 - 33) * 128 * 2 / 8e6)
+
     def test_split_traffic_and_masked_k_tail(self):
         hw = self.variant(reduction_launch_us=1.5)
         gemm = analyze(ProblemSpec(64, 64, 257), KernelConfig(64, 64, 64, ksplit=2), hw_spec=hw)

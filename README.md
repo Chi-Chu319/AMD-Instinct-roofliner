@@ -137,7 +137,7 @@ python3 gemm_cli.py analyze -M 1 -N 4096 -K 5120 --dtype fp8 --arch gfx950 -E 64
 |---|---|
 | **Problem** | `-M`, `-N`, `-K`, `--arch` (`gfx942`, `gfx942_mi308x`, `gfx950`, `gfx950_mi350x`, or JSON path) |
 | **Dtypes** | `--dtype` (homogeneous shorthand), `--a-dtype`, `--b-dtype`, `--mfma-dtype`, `--out-dtype` |
-| **MoE** | `-E / --num-experts`, `--top-k`, `--shared-experts`, `--load-imbalance` |
+| **MoE** | `-E / --num-experts`, `--top-k`, `--shared-experts`, `--load-imbalance`, `--moe-stage` (`standard`, `gate_up_swiglu`, `down`, `down_reduce`) |
 | **Hot-Loop VALU** | `--valu-ops-mk` (A tile), `--valu-ops-nk` (B tile), `--valu-ops-mn` (acc tile per K-tile) |
 | **Kernel Config (`analyze`)** | `--block-m/n/k`, `--waves-m/n/k`, `--wgs-per-cu`, `--num-stages`, `--k-unroll`, `--ksplit`, `--pid-traversal`, `--window-m`, `--chunk-size`, `--lds-mode`, `--ping-pong`, `--no-direct-to-lds`, `--no-lds-swizzle`, `--mfma-m` |
 | **Output** | `--format text\|json`, `--top-k-configs`, `--compact-json` |
@@ -178,6 +178,8 @@ Use the shortlist to choose what to benchmark. Phase A probes one global stage, 
 `num_stages` controls global prefetch: staged tiles occupy LDS; bypassed operands use VGPR queues. Only useful stages count toward latency hiding. `registers.fragment_buffering` separately reports the VGPR cost and selection of single/double LDS-to-MFMA fragments. The default is automatic (`k_unroll=null`); `--k-unroll` is a deprecated manual override (1 = single, ≥2 = double where another fragment exists). The optimizer no longer sweeps unroll factors. This is not a compiler loop-unrolling simulator.
 
 For MoE, `uniform` is perfectly balanced. `coupon_collector` uses a deterministic representative histogram for independent uniform top-k choices, not an even split across active experts. `--expert-counts` preserves the order of the supplied active experts. Histogram assumptions can change the preferred tile at padding boundaries.
+
+For a down projection, pass the original token count as `-M`. Both modes read `M * (top_k + shared_experts)` intermediate rows. Use `--moe-stage down` when the GEMM writes one row per assignment and a separate kernel reduces them. Use `--moe-stage down_reduce` when the GEMM writes only `M` reduced rows.
 
 `ideal_roofline` is a lower bound on time for useful matrix FLOPs and compulsory cold HBM traffic at nameplate rates. `problem_regime` compares arithmetic intensity to the achievable HBM ridge (within 15% is balanced). A particular configuration can have a different bottleneck. Check `summary.feasible` before using any timing.
 

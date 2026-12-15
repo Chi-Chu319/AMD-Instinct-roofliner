@@ -69,7 +69,7 @@ class ProblemSpec:
     """
 
     VALID_MOE_ROUTINGS = ("uniform", "coupon_collector", "zipf", "custom")
-    VALID_MOE_STAGES = ("standard", "gate_up_swiglu", "down_reduce")
+    VALID_MOE_STAGES = ("standard", "gate_up_swiglu", "down", "down_reduce")
 
     M: int
     N: int
@@ -213,7 +213,7 @@ class ProblemSpec:
     @property
     def input_rows(self) -> int:
         """Down projection consumes a different intermediate for each assignment."""
-        return self.total_routed_tokens if self.moe_stage == "down_reduce" else self.M
+        return self.total_routed_tokens if self.moe_stage in ("down", "down_reduce") else self.M
 
     @property
     def output_elements(self) -> int:

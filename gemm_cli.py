@@ -37,7 +37,10 @@ def _add_problem_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--moe-routing", choices=ProblemSpec.VALID_MOE_ROUTINGS, default="uniform", help="MoE routing distribution")
     parser.add_argument("--zipf-alpha", type=float, default=1.0, help="Zipf exponent when --moe-routing zipf")
     parser.add_argument("--expert-counts", type=str, default=None, help="Comma-separated per-expert token counts from a real trace")
-    parser.add_argument("--moe-stage", choices=ProblemSpec.VALID_MOE_STAGES, default="standard", help="MoE stage output semantics")
+    parser.add_argument(
+        "--moe-stage", choices=ProblemSpec.VALID_MOE_STAGES, default="standard",
+        help="MoE stage: down writes one row per assignment; down_reduce writes one reduced row per token",
+    )
     parser.add_argument("--valu-ops-mk", type=float, default=0.0, help="Hot-loop VALU ops per A (BM x BK) element")
     parser.add_argument("--valu-ops-nk", type=float, default=0.0, help="Hot-loop VALU ops per B (BN x BK) element")
     parser.add_argument("--valu-ops-mn", type=float, default=0.0, help="Hot-loop VALU ops per C/acc (BM x BN) element per K-tile")
