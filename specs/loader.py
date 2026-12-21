@@ -138,8 +138,15 @@ def load_spec(arch: str, specs_dir: Optional[str] = None) -> Dict[str, Any]:
         if prefix + "latency_cycles" not in section:
             section[prefix + "latency_cycles"] = section[prefix + "latency_ns"] * data["clock_ghz"]
     for name, dtype in data["dtypes"].items():
-        if not dtype.get("mfma") or any(s[k] <= 0 for s in dtype["mfma"] for k in ("m", "n", "k", "cycles")):
-            raise ValueError(f"Invalid MFMA shapes for {name}")
+        for family in ("mfma", "scaled_mfma"):
+            if family == "scaled_mfma" and family not in dtype:
+                continue
+            shapes = dtype.get(family)
+            if not isinstance(shapes, list) or not shapes or any(
+                not isinstance(s, dict) or any(s.get(k, 0) <= 0 for k in ("m", "n", "k", "cycles"))
+                for s in shapes
+            ):
+                raise ValueError(f"Invalid {family} shapes for {name}")
         if "tflops" not in dtype and "tops" not in dtype:
             rate = max(2 * s["m"] * s["n"] * s["k"] / s["cycles"] for s in dtype["mfma"])
             dtype["tflops"] = rate * data["simds_per_cu"] * data["num_cus"] * data["clock_ghz"] / 1000
@@ -198,8 +205,13 @@ def get_storage_bytes(dtype: str, hw_spec: Optional[Dict[str, Any]] = None) -> f
     raise ValueError(f"Unknown storage dtype '{dtype}'. Known dtypes: [{supported}]")
 
 
-def get_dtype_spec(hw_spec: Dict[str, Any], dtype: str) -> Dict[str, Any]:
-    """Return MFMA dtype capability dict from a loaded hardware spec."""
+def get_dtype_spec(hw_spec: Dict[str, Any], dtype: str, *, operands: tuple[str, ...] = ()) -> Dict[str, Any]:
+    """Resolve the compute rate and legal instructions before search or analysis.
+
+    An MX operand selects scaled instructions even with an explicit base
+    compute type (e.g. MXFP8 x MXFP4 with --mfma-dtype fp8). Output storage
+    and conversions to other compute families such as BF16 do not.
+    """
     dtypes = hw_spec["dtypes"]
     lookup = base_mfma_dtype(dtype)
     if lookup not in dtypes:
@@ -209,6 +221,14 @@ def get_dtype_spec(hw_spec: Dict[str, Any], dtype: str) -> Dict[str, Any]:
             f"Supported MFMA dtypes: [{supported}]"
         )
     spec = dict(dtypes[lookup])
+    scaled = dtype != lookup or (
+        lookup in _F8F6F4_BASE_DTYPES and any(base_mfma_dtype(t) != t for t in operands)
+    )
+    if scaled:
+        if not spec.get("scaled_mfma"):
+            raise ValueError(f"No scaled MFMA shapes for {lookup} on arch '{hw_spec['name']}'")
+        spec["mfma"] = spec["scaled_mfma"]
+    spec["is_scaled"] = scaled
     if "tflops" not in spec and "tops" in spec:
         spec["tflops"] = spec["tops"]
     return spec
@@ -224,14 +244,15 @@ def resolve_problem_dtypes(problem: Any, hw_spec: Dict[str, Any]) -> Dict[str, A
     b_base = base_mfma_dtype(b_dtype)
 
     if problem.mfma_dtype:
-        mfma_dtype = base_mfma_dtype(problem.mfma_dtype)
+        mfma_dtype = problem.mfma_dtype
     elif a_base == b_base:
         mfma_dtype = a_base
     else:
         # Default to the wider operand when A and B differ (e.g., W4A16 -> bf16, A8W4 -> fp8)
         mfma_dtype = a_base if a_bytes >= b_bytes else b_base
 
-    mfma_spec = get_dtype_spec(hw_spec, mfma_dtype)
+    mfma_spec = get_dtype_spec(hw_spec, mfma_dtype, operands=(a_dtype, b_dtype))
+    mfma_dtype = base_mfma_dtype(mfma_dtype)
     mfma_bytes = float(mfma_spec["bytes"])
     acc_bytes = float(mfma_spec["acc_bytes"])
 
@@ -284,7 +305,7 @@ def resolve_attention_dtypes(problem: Any, hw_spec: Dict[str, Any]) -> Dict[str,
             raise ValueError("At least one of q_dtype, k_dtype, v_dtype must be non-'none'")
         mfma_dtype = max(active, key=lambda item: item[1])[0]
 
-    mfma_spec = get_dtype_spec(hw_spec, mfma_dtype)
+    mfma_spec = get_dtype_spec(hw_spec, mfma_dtype, operands=(q_dtype, k_dtype, v_dtype))
     mfma_bytes = float(mfma_spec["bytes"])
     acc_bytes = float(mfma_spec["acc_bytes"])
 

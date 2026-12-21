@@ -40,15 +40,14 @@ def analyze_roofline(
     ai_problem = total_flops / ideal_total_bytes
     ai_problem_splitk = total_flops / (ideal_total_bytes + splitk_extra_bytes)
 
-    tile_flops = 2.0 * config.block_m * config.block_n * config.block_k
-    tile_bytes = (config.block_m * a_bytes + config.block_n * b_bytes) * config.block_k
+    # The ideal roof is useful work. Tile AI describes issued work: a short
+    # prefill tile consumes fewer A rows but still needs the full B tile.
+    work = problem.m_tile_work(config.block_m)
+    tile_flops = 2.0 * work.mean_issued * config.block_n * config.block_k
+    tile_bytes = (work.mean_issued * a_bytes + config.block_n * b_bytes) * config.block_k
     ai_tile = tile_flops / tile_bytes
 
-    # Exact M-tile padding efficiency across routed experts (histogram-aware) and shared experts (m = M)
-    routed_m_tiles_total = sum(problem.routed_m_tile_counts(config.block_m))
-    num_pid_m_shared = cdiv(problem.M, config.block_m) if problem.shared_experts > 0 else 0
-    total_m_tiles = routed_m_tiles_total + problem.shared_experts * num_pid_m_shared
-    m_pad_eff = routed_tokens / (total_m_tiles * config.block_m)
+    m_pad_eff = routed_tokens / work.issued_rows
     n_pad_eff = problem.N / (cdiv(problem.N, config.block_n) * config.block_n)
     k_padded = cdiv(cdiv(problem.K, config.ksplit), config.block_k) * config.block_k * config.ksplit
     k_pad_eff = problem.K / k_padded
@@ -66,7 +65,7 @@ def analyze_roofline(
     else:
         tile_regime = "compute_bound"
 
-    est_wgs = total_m_tiles * cdiv(problem.N, config.block_n) * config.ksplit
+    est_wgs = work.tiles * cdiv(problem.N, config.block_n) * config.ksplit
     cu_underutilized = est_wgs < int(hw_spec["num_cus"])
 
     return {
@@ -78,6 +77,7 @@ def analyze_roofline(
         "a_dtype": dt["a_dtype"],
         "b_dtype": dt["b_dtype"],
         "mfma_dtype": dt["mfma_dtype"],
+        "scaled_mfma": dt["mfma_spec"]["is_scaled"],
         "out_dtype": dt["out_dtype"],
         "is_mixed_precision": dt["is_mixed_precision"],
         "a_bytes_per_elem": a_bytes,
@@ -100,6 +100,7 @@ def analyze_roofline(
         },
         "padding_efficiency": {
             "m": round(m_pad_eff, 4),
+            "m_grid": round(routed_tokens / (work.tiles * config.block_m), 4),
             "n": round(n_pad_eff, 4),
             "k": round(k_pad_eff, 4),
             "total": round(total_pad_eff, 4),

@@ -2,12 +2,52 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from random import Random
 from typing import Any, Dict, Optional, Tuple
 
-from utils import cdiv
+from utils import align_up, cdiv
+
+
+@dataclass(frozen=True)
+class MTileWork:
+    """Work per M traversal, before replication across N tiles and K splits."""
+
+    tiles: int
+    issued_rows: int
+    loaded_rows: int
+    max_loaded_rows: int
+    # (issued rows per tile, number of such tiles)
+    histogram: Tuple[Tuple[int, int], ...]
+
+    @property
+    def mean_issued(self) -> float:
+        return self.issued_rows / self.tiles
+
+    @property
+    def mean_loaded(self) -> float:
+        return self.loaded_rows / self.tiles
+
+
+@lru_cache(maxsize=256)
+def _m_tile_work(counts: Tuple[int, ...], block_m: int, sorted_moe: bool) -> MTileWork:
+    """Round each expert's last tile independently, without materializing the grid."""
+    if not sorted_moe:
+        tiles = sum(cdiv(n, block_m) for n in counts)
+        return MTileWork(tiles, tiles * block_m, sum(counts), min(block_m, max(counts)),
+                         ((block_m, tiles),))
+
+    hist = Counter()
+    for n in counts:
+        full, tail = divmod(n, block_m)
+        if full:
+            hist[block_m] += full
+        if tail:
+            hist[min(block_m, align_up(tail, 16))] += 1
+    rows = sum(height * count for height, count in hist.items())
+    return MTileWork(sum(hist.values()), rows, rows, max(hist), tuple(sorted(hist.items())))
 
 
 @lru_cache(maxsize=128)
@@ -140,6 +180,15 @@ class ProblemSpec:
     @property
     def is_moe(self) -> bool:
         return self.num_experts > 1 or self.shared_experts > 0
+
+    @property
+    def is_sorted_moe(self) -> bool:
+        return self.is_moe and self.moe_sorted
+
+    def m_tile_work(self, block_m: int) -> MTileWork:
+        """Sorted prefill uses 16-row bodies; other paths mask A and compute full tiles."""
+        counts = self.resolve_routed_expert_tokens() + (self.M,) * self.shared_experts
+        return _m_tile_work(counts, block_m, self.is_sorted_moe)
 
     def resolve_routed_expert_tokens(self) -> Tuple[int, ...]:
         """Return positive routed counts in dispatch order, excluding shared experts."""

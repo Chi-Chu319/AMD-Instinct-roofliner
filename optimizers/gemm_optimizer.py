@@ -29,6 +29,11 @@ def _build_rationale(report: Dict[str, Any]) -> str:
     pipe = report["pipeline"]
     cache = report["cache"]
     reg = report["registers"]
+    shape = reg["mfma_shape"]
+    scaled = (
+        f"scaled MFMA={shape['m']}x{shape['n']}x{shape['k']}, "
+        if report["roofline"]["scaled_mfma"] else ""
+    )
 
     pipe_str = _format_ranked_pipes(pipe["ranked_pipes"])
     trav_str = (
@@ -43,7 +48,7 @@ def _build_rationale(report: Dict[str, Any]) -> str:
     )
     return (
         f"Tile {cfg['block_m']}x{cfg['block_n']}x{cfg['block_k']} "
-        f"({wave_str} waves, {cfg['wgs_per_cu']} WG/CU, "
+        f"({wave_str} waves, {scaled}{cfg['wgs_per_cu']} WG/CU, "
         f"lds={summ['resolved_lds_mode']}, stages={cfg['num_stages']}, fragments={reg['fragment_buffering']['selected_buffers']}, "
         f"ksplit={cfg['ksplit']}, {trav_str}"
         f"{', ping-pong' if cfg['ping_pong'] else ''}) -> "
@@ -153,6 +158,7 @@ def optimize(
         "a_dtype": dt["a_dtype"],
         "b_dtype": dt["b_dtype"],
         "mfma_dtype": dt["mfma_dtype"],
+        "scaled_mfma": dtype_spec["is_scaled"],
         "out_dtype": dt["out_dtype"],
         "is_mixed_precision": dt["is_mixed_precision"],
         "problem_ai": probe_roof["arithmetic_intensity"]["problem_flops_per_byte"],

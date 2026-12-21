@@ -98,6 +98,10 @@
             "bytes": 1,
             "acc_bytes": 4,
             "tflops": 5000.0,
+            "scaled_mfma": [
+                {"m": 16, "n": 16, "k": 128, "cycles": 32},
+                {"m": 32, "n": 32, "k": 64, "cycles": 64}
+            ],
             "mfma": [
                 {"m": 16, "n": 16, "k": 64, "cycles": 16},
                 {"m": 32, "n": 32, "k": 32, "cycles": 32},
@@ -117,6 +121,10 @@
             "bytes": 0.75,
             "acc_bytes": 4,
             "tflops": 10000.0,
+            "scaled_mfma": [
+                {"m": 16, "n": 16, "k": 128, "cycles": 16},
+                {"m": 32, "n": 32, "k": 64, "cycles": 32}
+            ],
             "mfma": [
                 {"m": 16, "n": 16, "k": 128, "cycles": 16},
                 {"m": 32, "n": 32, "k": 64, "cycles": 32}
@@ -126,6 +134,10 @@
             "bytes": 0.5,
             "acc_bytes": 4,
             "tflops": 10000.0,
+            "scaled_mfma": [
+                {"m": 16, "n": 16, "k": 128, "cycles": 16},
+                {"m": 32, "n": 32, "k": 64, "cycles": 32}
+            ],
             "mfma": [
                 {"m": 16, "n": 16, "k": 128, "cycles": 16},
                 {"m": 32, "n": 32, "k": 64, "cycles": 32}

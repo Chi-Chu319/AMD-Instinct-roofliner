@@ -33,8 +33,7 @@ def analyze_cache(
 
     active_routed = problem.active_routed_experts
     shared_experts = problem.shared_experts
-    routed_tile_counts = problem.routed_m_tile_counts(config.block_m)
-    routed_m_tiles_total = sum(routed_tile_counts)
+    work = problem.m_tile_work(config.block_m)
     num_pid_m_routed = wg_report["grid"]["num_pid_m"] if wg_report else cdiv(problem.avg_m_per_routed_expert, config.block_m)
     num_pid_m_shared = (
         wg_report["grid"]["num_pid_m_shared"]
@@ -42,18 +41,18 @@ def analyze_cache(
         else (cdiv(problem.M, config.block_m) if shared_experts > 0 else 0)
     )
     num_pid_n = wg_report["grid"]["num_pid_n"] if wg_report else cdiv(problem.N, config.block_n)
-    total_m_tiles = routed_m_tiles_total + shared_experts * num_pid_m_shared
+    routed_m_tiles_total = work.tiles - shared_experts * num_pid_m_shared
     wgs_per_expert = num_pid_m_routed * num_pid_n * config.ksplit
-    total_wgs = total_m_tiles * num_pid_n * config.ksplit
+    total_wgs = work.tiles * num_pid_n * config.ksplit
 
     wgs_xcd_active = min(cus_per_xcd * config.wgs_per_cu, max(1, cdiv(total_wgs, num_xcds)))
     total_rounds = cdiv(total_wgs, max(1, num_xcds * cus_per_xcd * config.wgs_per_cu))
-    eff_bm = problem.total_routed_tokens / max(1, total_m_tiles)
+    eff_bm = work.mean_loaded
     eff_bn = problem.N / num_pid_n
     k_per_split = cdiv(problem.K, max(1, config.ksplit))
     k_win = min(k_per_split, config.block_k * config.num_stages)
 
-    use_sorted_moe = bool(problem.moe_sorted and problem.is_moe)
+    use_sorted_moe = problem.is_sorted_moe
     if use_sorted_moe:
         tile_exp_ids = problem.build_sorted_tile_expert_ids(config.block_m, include_shared=False)
         slots_same_k = max(1, cdiv(wgs_xcd_active, max(1, config.ksplit)))
@@ -104,7 +103,8 @@ def analyze_cache(
     a_loads = 1 if a_lds else config.waves_n
     b_loads = 1 if b_lds else config.waves_m
     a_compulsory = problem.input_rows * problem.K * a_bytes
-    a_wg_vmem = num_pid_n * problem.total_routed_tokens * problem.K * a_bytes * a_loads
+    # Padding adds requests, not distinct input tokens or compulsory HBM bytes.
+    a_wg_vmem = num_pid_n * work.loaded_rows * problem.K * a_bytes * a_loads
     a_dup = max(0.0, a_wg_vmem - a_compulsory)
 
     # --- Pool B (Weights): exact per-expert M-tile passes for routed experts + shared experts ---

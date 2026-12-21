@@ -36,7 +36,10 @@ Because the hardware scheduler round-robins PIDs across the 8 XCDs, HipKittens r
 
 ## Separate `A` and `B` Reuse Pools (Dense GEMM & MoE)
 
-`A` (activations) and `B` (weights) are tracked in **separate compulsory + duplicated pools** with masked tile loads (masked-out padding rows do not fetch from HBM):
+`A` (activations) and `B` (weights) are tracked in **separate compulsory + duplicated pools**.
+Sorted prefill requests A in 16-row groups. Padding within the last group
+adds duplicate requests, not unique compulsory bytes. B still makes a pass
+per nonempty M tile. Dense and unsorted workloads mask padded activation rows.
 
 - **Pool `A`**: Compulsory = $`M \cdot K \cdot b_{\text{in}}`$ (unique tokens read once from HBM). Unified L2 reuse fan-out is `g_n × tok_exp_on_xcd` (for dense GEMM `tok_exp_on_xcd = 1` → `g_n`; for token-local MoE on an XCD, `x[t]` stays ~95–99% L2-resident across all `top_k + shared_experts` experts).
 - **Pool `B` (Routed + Shared Experts)**:
