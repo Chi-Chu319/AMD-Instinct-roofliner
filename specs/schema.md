@@ -58,6 +58,25 @@ Hardware specifications live as JSON files in `specs/`. Variant SKUs can inherit
   - `acc_bytes`: Accumulator element size (`4` for FP32, `8` for FP64).
   - `tflops`: Dense peak matrix throughput in TFLOPS (or `tops` for integer). When omitted, or when a variant changes CU count, SIMD count, clock or that type's instruction list without restating the peak, the loader uses the fastest shape's `2*m*n*k/cycles` times SIMDs per CU, CUs and GHz divided by 1000. Explicit SKU peaks take precedence.
   - `mfma`: List of supported MFMA shapes `{"m", "n", "k", "cycles"}` where `cycles` is the issue latency per wave on one SIMD.
+  - `scaled_mfma` *(optional)*: Alternative instruction list for MX computation, with the same shape fields. It shares the base dtype's throughput and accumulator size. Override this list, not `mfma`, to restrict scaled instructions on an inherited SKU.
+
+## MX instruction selection
+
+`mxfp8`, `mxfp6` and `mxfp4` select the corresponding base compute class
+and its `scaled_mfma` list. This applies to an explicit MX compute dtype or
+an MX input with FP8/FP6/FP4 compute. An MX output alone does not select
+scaled instructions. A BF16 compute path with MX weights still models
+conversion to BF16. Hardware without the requested scaled list reports an
+error rather than substituting an ordinary instruction.
+
+On gfx950 the scaled shapes are `16x16x128` and `32x32x64`. The listed
+cycles model the throughput class, not measured instruction latency.
+For example, MXFP8 × MXFP4 uses FP8 throughput (32 and 64 cycles respectively)
+while MXFP4 × MXFP4 uses FP4 throughput (16 and 32 cycles). Storage costs
+remain per operand, with one E8M0 byte per 32 values for MX inputs.
+Both `analyze` and `optimize` check the full per-wave M/N/K tuple, not
+just block K. The JSON `scaled_mfma` flag appears in `roofline` and
+`step1_regime` respectively.
 
 ## Adding a New Variant SKU
 

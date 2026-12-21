@@ -31,16 +31,14 @@ def analyze_workgroup(
     shared_experts = problem.shared_experts
     active_experts = problem.active_experts
 
-    routed_tile_counts = problem.routed_m_tile_counts(config.block_m)
-    routed_m_tiles_total = sum(routed_tile_counts)
+    work = problem.m_tile_work(config.block_m)
     num_pid_m_routed = cdiv(problem.avg_m_per_routed_expert, config.block_m)
     num_pid_m_shared = cdiv(problem.M, config.block_m) if shared_experts > 0 else 0
     num_pid_n = cdiv(problem.N, config.block_n)
 
     wgs_per_routed_expert = num_pid_m_routed * num_pid_n * config.ksplit
     wgs_per_shared_expert = num_pid_m_shared * num_pid_n * config.ksplit
-    total_m_tiles = routed_m_tiles_total + shared_experts * num_pid_m_shared
-    total_wgs = total_m_tiles * num_pid_n * config.ksplit
+    total_wgs = work.tiles * num_pid_n * config.ksplit
     # Keep num_pid_m as routed M-tiles (equals dense M-tiles when shared_experts == 0)
     num_pid_m = num_pid_m_routed
     wgs_per_expert = wgs_per_routed_expert
@@ -102,7 +100,11 @@ def analyze_workgroup(
             "num_pid_m": num_pid_m,
             "num_pid_m_shared": num_pid_m_shared,
             "num_pid_n": num_pid_n,
-            "total_m_tiles": total_m_tiles,
+            "total_m_tiles": work.tiles,
+            "valid_m_rows": problem.total_routed_tokens,
+            "issued_m_rows": work.issued_rows,
+            "loaded_m_rows": work.loaded_rows,
+            "m_tile_histogram": {str(height): count for height, count in work.histogram},
             "hottest_pid_m": hottest_pid_m,
             "ksplit": config.ksplit,
             "wgs_per_expert": wgs_per_expert,

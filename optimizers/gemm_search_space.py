@@ -11,9 +11,11 @@ from specs.loader import max_waves_per_wg, resolve_problem_dtypes
 from utils import cdiv
 
 
-def _candidate_block_m(avg_m: float, min_mfma_m: int) -> List[int]:
+def _candidate_block_m(problem: ProblemSpec, min_mfma_m: int) -> List[int]:
     all_bm = [16, 32, 64, 128, 256]
-    cap = max(min_mfma_m, min(256, int(avg_m * 2)))
+    # Short prefill bodies can amortize weight loads over a larger sort tile.
+    multiplier = 4 if problem.is_sorted_moe else 2
+    cap = max(min_mfma_m, min(256, int(problem.avg_m_per_active_expert * multiplier)))
     vals = [b for b in all_bm if b >= min_mfma_m and b <= cap]
     return vals or [min_mfma_m]
 
@@ -39,7 +41,7 @@ def _candidate_block_k(k: int, dtype_spec: Dict[str, Any]) -> List[int]:
     # The smallest K may only exist for a large M/N instruction. Include
     # padded alternatives for the smaller wave tiles, even on very short K.
     candidates = {bk for bk in raw if min_k <= bk <= k}
-    if not candidates:
+    if not candidates or dtype_spec.get("is_scaled"):
         candidates.update(s["k"] for s in dtype_spec["mfma"])
     return sorted(candidates)
 
@@ -77,9 +79,7 @@ def _candidate_wave_splits(
 def _candidate_ksplits(
     problem: ProblemSpec, bm: int, bn: int, bk: int, num_cus: int, problem_regime: str
 ) -> List[int]:
-    m_tiles = sum(problem.routed_m_tile_counts(bm)) + (
-        problem.shared_experts * cdiv(problem.M, bm) if problem.shared_experts > 0 else 0
-    )
+    m_tiles = problem.m_tile_work(bm).tiles
     base_wgs = m_tiles * cdiv(problem.N, bn)
     if problem_regime == "memory_bound" or base_wgs < num_cus:
         candidates = [1, 2, 4, 8, 16]
@@ -118,7 +118,7 @@ def generate_coarse_candidates(
     num_cus = int(hw_spec["num_cus"])
     supports_d2lds = bool(hw_spec["lds"].get("supports_direct_to_lds", False))
 
-    bms = _candidate_block_m(problem.avg_m_per_active_expert, min_mfma_m)
+    bms = _candidate_block_m(problem, min_mfma_m)
     bns = _candidate_block_n(problem.N, min_mfma_n)
     bks = _candidate_block_k(problem.K, dtype_spec)
 

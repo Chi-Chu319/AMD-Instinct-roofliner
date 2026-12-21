@@ -41,11 +41,11 @@ def analyze_lds(
     # (e.g. 5 KB xq in decode), LDS holds it statically (1 buffer, NOT multiplied by num_stages)!
     k_per_split = cdiv(problem.K, config.ksplit)
     # The allocation must fit the largest tile, not the mean across experts/edges.
-    eff_bm = min(config.block_m, problem.M if problem.shared_experts else max(problem.resolve_routed_expert_tokens()))
+    work = problem.m_tile_work(config.block_m)
     eff_bn = min(config.block_n, problem.N)
     static_lds = False
     if resolved_mode == "a_only":
-        full_a_slice = eff_bm * k_per_split * a_bytes
+        full_a_slice = work.max_loaded_rows * k_per_split * a_bytes
         if full_a_slice <= lds_size * 0.25:
             main_lds_bytes = full_a_slice
             lds_stages = 1
@@ -97,14 +97,20 @@ def analyze_lds(
             if b_lds
             else 1.0,
         )
-        # If A/B is statically preloaded once before the K-loop, per-K-tile LDS writes are amortized
+        # Traffic is averaged over issued tile heights. Allocation above is
+        # still sized for the largest body, and B never shrinks with M.
+        avg_tile_a = work.mean_issued * config.block_k * a_bytes if a_lds else 0.0
+        avg_stage_bytes = avg_tile_a + tile_b
         num_k_iters = max(1, cdiv(k_per_split, config.block_k))
-        write_bytes = (main_lds_bytes / num_k_iters) if static_lds else stage_bytes
-        read_a = tile_a * config.waves_n
+        if static_lds and a_lds and problem.is_sorted_moe:
+            write_bytes = work.mean_loaded * k_per_split * a_bytes / num_k_iters
+        else:
+            write_bytes = main_lds_bytes / num_k_iters if static_lds else avg_stage_bytes
+        read_a = avg_tile_a * config.waves_n
         read_b = tile_b * config.waves_m
         read_bytes = read_a + read_b
         total_bytes = write_bytes + read_bytes
-        read_amp = read_bytes / stage_bytes
+        read_amp = read_bytes / avg_stage_bytes
 
         # CDNA4 ds_write_b64 uses 32 banks (128 B/cyc) while ds_read_b128 uses 64 banks (256 B/cyc)
         write_cyc_cu = ((write_bytes * config.wgs_per_cu) / write_bw_cyc) * conflict

@@ -8,7 +8,7 @@ The optimizer proposes candidates using inexpensive resource lower bounds. The a
    - Evaluates problem-level Arithmetic Intensity against the GPU's achievable HBM ridge point (`memory_bound`, `balanced`, `compute_bound`), along with MoE active-expert token counts and user-supplied hot-loop `valu_ops_(mk, nk, mn)`.
 2. **Step 2 — Memory-Bound Strategy** *(when memory-bound or CU-underutilized)*:
    - Expands the **Split-K** search range (`1..16`) to increase grid coverage while accounting for partial-reduction traffic. Grid coverage is not evidence of HBM saturation.
-   - Prioritizes small-padding tiles (`block_m` matched to `avg_m_per_active_expert` for MoE/skinny-M), XCD-chunked PID traversal, and L2/L3 hit rate.
+   - Sorted prefill MoE searches `block_m` up to **4 × assignments per active expert** (including shared experts), capped at 256 with a minimum of one MFMA tile. This accounts for [16-row partial tiles](../analyzers/core/roofline.md#4-moe--edge-padding-efficiency). Dense and unsorted workloads retain the 2× cap.
 3. **Step 3 — Compute-Bound Strategy** *(when compute-bound or balanced)*:
    - Evaluates the 4-pipe cycle balance (**MFMA / VMEM / LDS / VALU**) from `analyzers/gemm/pipeline.py` (see [`analyzers/core/pipeline.md`](../analyzers/core/pipeline.md)).
    - Identifies the limiting pipe and explores tile dimensions, wave layout, occupancy, prefetch depth and eligible ping-pong schedules within register and LDS limits.

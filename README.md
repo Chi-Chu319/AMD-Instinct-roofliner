@@ -118,6 +118,18 @@ python3 gemm_cli.py optimize -M 1 -N 4096 -K 5120 --dtype fp8 --arch gfx950 -E 6
 python3 gemm_cli.py optimize -M 4096 -N 4096 -K 4096 --dtype fp8 --arch gfx950 -E 64 --top-k 8
 ```
 
+### Optimize a scaled MXFP8 × MXFP4 prefill projection
+```bash
+python3 gemm_cli.py optimize -M 1024 -N 1152 -K 5120 --arch gfx950 \
+  --a-dtype mxfp8 --b-dtype mxfp4 --mfma-dtype fp8 --out-dtype mxfp8 \
+  -E 384 --top-k 6 --shared-experts 1 --moe-sorted --moe-stage gate_up_swiglu
+```
+
+MX inputs automatically select [scaled MFMA shapes](specs/schema.md#mx-instruction-selection)
+for both `optimize` and `analyze`. Here `fp8` sets the throughput class, not
+the ordinary FP8 instruction list. Add `--expert-counts "$COUNTS"` to use
+recorded routing instead of the default balanced distribution.
+
 ### Analyze a specific kernel config (JSON or text)
 ```bash
 # Compute-bound FP4 with HipKittens (W=8, C=32) XCD swizzling & ping-pong

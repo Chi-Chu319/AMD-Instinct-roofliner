@@ -37,7 +37,19 @@ A single workgroup computing a $`B_M \times B_N`$ output tile performs $`2 B_M B
 - If $`\text{AI}_{\text{tile}} < \text{Ridge}_{\text{HBM}}`$, **L2/L3 reuse via PID swizzling is mandatory** to avoid turning a compute-bound problem into a memory-bound kernel.
 
 ### 4. MoE & Edge Padding Efficiency
-In MoE, round each expert's token count up to a whole number of tiles before summing. An expert with 24 rows in a 128-row tile wastes **81%** of matrix compute. Masked loads do not fetch the padded rows, so this need not be the limiting factor for a streaming kernel.
+Each active expert contributes `ceil(tokens / BM)` workgroups per N tile and K split.
+Sorted prefill MoE (including `--expert-counts`) always rounds each nonempty
+tail **up to the next 16 rows**, capped at BM, for both A loads and compute.
+Zero rows issue no work. A 24-row expert with BM128 issues 32 rows: its
+`padding_efficiency.m` is 24/32, while `m_grid` is 24/128. A 65-row expert
+with BM64 issues one full tile and one 16-row tail, with two B passes.
+Shared experts follow the same rule independently.
+
+`workgroup.grid.m_tile_histogram` counts tiles by issued height before N and
+K replication. Tile AI and pipeline demand use the mean issued height, but
+the launch geometry and register limits still use BM. Useful FLOPs, output
+elements and the ideal compulsory-byte roof do not include padding.
+Dense and unsorted paths retain full-tile compute and masked activation loads.
 
 ## Tuning Guidance for Agents
 

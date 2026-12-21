@@ -32,11 +32,13 @@ def analyze_pipeline(
     wgs_cu = mapping["active_wgs_per_cu"]
     waves_wg = config.waves_per_wg
     mfma = reg_report["mfma_shape"]
-    wave_m = config.block_m / config.waves_m
     wave_n = config.block_n / config.waves_n
     wave_k = config.block_k / config.waves_k
 
-    # 1. MFMA cycles per CU per K-tile
+    # 1. Average executed M fragments over the live tiles. The wave grid
+    # and register allocation still describe the maximum tile.
+    work = problem.m_tile_work(config.block_m)
+    wave_m = work.mean_issued / config.waves_m
     mfmas_wave = (wave_m / mfma["m"]) * (wave_n / mfma["n"]) * (wave_k / mfma["k"])
     mfma_cyc = cdiv(wgs_cu * waves_wg, simds_per_cu) * mfmas_wave * mfma["cycles"]
 
@@ -44,12 +46,11 @@ def analyze_pipeline(
     # CDNA3 (gfx942) direct_to_lds is 4 B/lane (256 B/inst) vs CDNA4 (gfx950) 16 B/lane (1024 B/inst)!
     eff_bw = float(cache_report["memory_hierarchy"]["effective_bw_bytes_per_sec"])
     cu_b_per_cyc = (eff_bw / num_cus) / (clock_ghz * 1e9)
-    total_m_tiles = int(wg_report["grid"]["total_m_tiles"])
     num_pid_n = int(wg_report["grid"]["num_pid_n"])
-    eff_bm = problem.total_routed_tokens / max(1, total_m_tiles)
+    eff_bm = work.mean_loaded
     eff_bn = problem.N / max(1, num_pid_n)
     k_iters = int(wg_report["k_loop"]["num_k_iters"])
-    # Masked tails consume MFMA slots but do not fetch padded values.
+    # N and K tails still use masked loads.
     eff_bk = problem.K / (config.ksplit * k_iters)
     loads = cache_report["wave_loads"]
     a_vmem_wg = eff_bm * eff_bk * a_bytes * loads["a"]
@@ -60,19 +61,24 @@ def analyze_pipeline(
     d2lds_active = bool(reg_report["uses_direct_to_lds"])
     a_lds = bool(lds_report["bypass"]["a_uses_lds"])
     b_lds = bool(lds_report["bypass"]["b_uses_lds"])
-    d2lds_bytes_wg = (a_vmem_wg if (d2lds_active and a_lds) else 0.0) + (
-        b_vmem_wg if (d2lds_active and b_lds) else 0.0
-    )
-    vgpr_bytes_wg = (a_vmem_wg + b_vmem_wg) - d2lds_bytes_wg
-    vmem_issue_cyc, d2lds_b_per_lane = compute_vmem_issue_cycles(
-        d2lds_bytes_wg, vgpr_bytes_wg, wgs_cu, hw_spec
-    )
+    # Round VMEM instructions per body before averaging, not on a fractional row count.
+    heights = work.histogram if problem.is_sorted_moe else ((eff_bm, work.tiles),)
+    vmem_issue_cyc = 0.0
+    for height, count in heights:
+        a_request = height * eff_bk * a_bytes * loads["a"]
+        direct = (a_request if d2lds_active and a_lds else 0.0) + (
+            b_vmem_wg if d2lds_active and b_lds else 0.0
+        )
+        cycles, d2lds_b_per_lane = compute_vmem_issue_cycles(
+            direct, a_request + b_vmem_wg - direct, wgs_cu, hw_spec
+        )
+        vmem_issue_cyc += cycles * count / work.tiles
     vmem_cyc = max(vmem_bw_cyc, vmem_issue_cyc)
 
     # 3. LDS cycles per CU per K-tile (plus amortized waves_k epilogue reduction when waves_k > 1)
     lds_cyc = lds_report["traffic_per_k_tile"]["total_cycles_per_cu"] * wgs_cu / config.wgs_per_cu
     if config.waves_k > 1:
-        epi_bytes = config.block_m * config.block_n * dt["acc_bytes"] * config.waves_k * wgs_cu
+        epi_bytes = work.mean_issued * config.block_n * dt["acc_bytes"] * config.waves_k * wgs_cu
         lds_cyc += reduction_cycles(epi_bytes, hw_spec) / k_iters
 
     # 4. Hot-loop VALU cycles per CU per K-tile (tile-responsive per-element ops across mk, nk, mn)
@@ -88,14 +94,13 @@ def analyze_pipeline(
         b_rep = config.waves_m if (b_lds and b_bytes < dt["mfma_bytes"]) else 1
         mn_rep = config.waves_k
 
-        # Masked pre-LDS quant / direct loads only process valid unmasked rows/cols (eff_bm / eff_bn);
-        # post-LDS per-wave MFMA fragment dequant operates on full padded wave fragments.
-        m_for_mk = eff_bm if a_rep == 1 else config.block_m
+        # Pre-LDS ops follow loads; post-LDS ops follow issued fragments.
+        m_for_mk = eff_bm if a_rep == 1 else work.mean_issued
         n_for_nk = eff_bn if b_rep == 1 else config.block_n
 
         ops_mk = a_rep * m_for_mk * config.block_k * problem.valu_ops_mk
         ops_nk = b_rep * n_for_nk * config.block_k * problem.valu_ops_nk
-        ops_mn = mn_rep * config.block_m * config.block_n * problem.valu_ops_mn
+        ops_mn = mn_rep * work.mean_issued * config.block_n * problem.valu_ops_mn
 
         valu_cyc_mk = (wgs_cu * ops_mk) / valu_ops_per_cyc_cu
         valu_cyc_nk = (wgs_cu * ops_nk) / valu_ops_per_cyc_cu

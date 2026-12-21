@@ -78,7 +78,9 @@ Parallel execution across **waves**, **CUs**, and **XCDs** creates massive **dup
 
 ### Separate Operand Pools (Why Dense GEMM, Decode MoE, and Long-Context MoE Behave Differently)
 
-`A` (activations) and `B` (weights) are tracked independently using **masked tile loads** (padded rows do not pull extra bytes from HBM):
+`A` (activations) and `B` (weights) are tracked independently. Sorted MoE
+prefill issues A requests in 16-row groups, while dense GEMM and unsorted
+MoE mask individual padding rows. See [operand pools](cache.md).
 
 | Workload | Pool `A` (Activations) | Pool `B` (Weights) |
 |---|---|---|

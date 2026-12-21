@@ -22,6 +22,21 @@ class TestStructuralSearch(unittest.TestCase):
     def gemm(self, **changes):
         return analyze(self.problem, replace(self.tile, **changes), hw_spec=self.hw)
 
+    def test_sorted_moe_block_m_cap_includes_shared_experts(self):
+        def block_sizes(problem):
+            return {c.block_m for c in generate_coarse_candidates(problem, self.hw, "memory_bound")}
+
+        # 144 assignments / 9 active experts = 16. Include BM64 exactly at 4x.
+        p = ProblemSpec(72, 128, 256, num_experts=8, shared_experts=1, moe_sorted=True)
+        self.assertEqual(block_sizes(p), {16, 32, 64})
+        self.assertEqual(block_sizes(replace(p, M=71)), {16, 32})
+        self.assertEqual(block_sizes(replace(p, moe_sorted=False)), {16, 32})
+        self.assertEqual(block_sizes(ProblemSpec(16, 128, 256)), {16, 32})
+        # Supplying counts implicitly selects sorted prefill; inactive experts
+        # do not dilute the mean. BM256 remains the largest candidate.
+        custom = ProblemSpec(128, 128, 256, num_experts=8, expert_token_counts=(0, 64, 64))
+        self.assertEqual(block_sizes(custom), {16, 32, 64, 128, 256})
+
     def test_global_stages_and_lds_fragments_are_independent(self):
         for mode, lds, vgprs in (("both", (16384, 32768), (16, 16)),
                                  ("none", (0, 0), (32, 64)),
@@ -73,7 +88,7 @@ class TestStructuralSearch(unittest.TestCase):
         self.assertEqual(tail["workgroup"]["cu_mapping"]["dispatch_rounds"], 2)
 
     def test_short_k_uses_real_mfma_tuples_and_minimum_probes(self):
-        for dtype, k in (("bf16", 16), ("fp8", 32), ("fp4", 64)):
+        for dtype, k in (("bf16", 16), ("fp8", 32), ("fp4", 64), ("mxfp8", 64)):
             p = ProblemSpec(1, 4096, k, dtype)
             coarse = generate_coarse_candidates(p, self.hw, "memory_bound")
             self.assertTrue(coarse)
@@ -87,6 +102,25 @@ class TestStructuralSearch(unittest.TestCase):
                 self.assertEqual(entry["config"]["num_stages"], 1)
                 self.assertEqual(analyze(p, KernelConfig.from_dict(entry["config"]))["summary"], entry["summary"])
         self.assertFalse(self.gemm(mfma_m=123)["summary"]["feasible"])
+
+    def test_mx_search_filters_before_ranking(self):
+        p = ProblemSpec(128, 128, 256, a_dtype="mxfp8", b_dtype="mxfp4", mfma_dtype="fp8",
+                        num_experts=8, top_k=2, moe_sorted=True)
+        coarse = generate_coarse_candidates(p, self.hw, "memory_bound")
+        shapes = ((16, 16, 128), (32, 32, 64))
+        self.assertTrue(coarse)
+        for c in coarse:
+            self.assertTrue(any(c.block_m % (c.waves_m * m) == 0
+                                and c.block_n % (c.waves_n * n) == 0
+                                and c.block_k % (c.waves_k * k) == 0
+                                for m, n, k in shapes))
+        result = optimize(p, hw_spec=self.hw, top_k=5)
+        self.assertTrue(result["step1_regime"]["scaled_mfma"])
+        self.assertTrue(result["top_configs"])
+        for entry in result["top_configs"]:
+            shape = entry["analysis"]["registers"]["mfma_shape"]
+            self.assertIn((shape["m"], shape["n"], shape["k"]), shapes)
+            self.assertIn("scaled MFMA=", entry["rationale"])
 
     def test_attention_seed_survives_two_stage_spill(self):
         problem = AttentionProblemSpec(1, 64, 8, 1, 16384, 576)

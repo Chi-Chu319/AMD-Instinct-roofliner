@@ -105,6 +105,7 @@ def optimize_attention(
         "k_dtype": dt["k_dtype"],
         "v_dtype": dt["v_dtype"],
         "mfma_dtype": dt["mfma_dtype"],
+        "scaled_mfma": dt["mfma_spec"]["is_scaled"],
         "out_dtype": dt["out_dtype"],
         "v_shared_no_reload": dt["v_dtype"] == "none",
         "problem_ai": probe_roof["arithmetic_intensity"]["problem_flops_per_byte"],

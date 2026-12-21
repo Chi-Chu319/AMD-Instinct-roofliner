@@ -29,9 +29,11 @@ def render_analysis(report: Dict[str, Any]) -> str:
 
     dtype_str = (
         f"A={roof['a_dtype']}, B={roof['b_dtype']} -> MFMA={roof['mfma_dtype']} -> out={roof['out_dtype']}"
-        if roof.get("is_mixed_precision") or roof["out_dtype"] != roof["mfma_dtype"]
+        if roof.get("scaled_mfma") or roof.get("is_mixed_precision") or roof["out_dtype"] != roof["mfma_dtype"]
         else f"dtype={roof['mfma_dtype']}"
     )
+    if roof.get("scaled_mfma"):
+        dtype_str += " (scaled MFMA)"
 
     wave_str = (
         f"{cfg['waves_m']}x{cfg['waves_n']}x{cfg['waves_k']}"
@@ -40,6 +42,14 @@ def render_analysis(report: Dict[str, Any]) -> str:
     )
     lds_tag = f"static {format_bytes(cap['main_loop_lds_bytes'])}" if cap.get("static_lds_operand") else f"{format_bytes(cap['single_stage_bytes'])}x{cap['lds_stages']}"
     vb = pipe["vmem_breakdown"]
+    m_work = []
+    if prob["is_moe"] and prob["moe_sorted"]:
+        grid = wg["grid"]
+        bodies = ", ".join(f"{height} rows x {count}" for height, count in grid["m_tile_histogram"].items())
+        m_work.append(
+            f"   M bodies  : {bodies} | valid={grid['valid_m_rows']}, "
+            f"issued={grid['issued_m_rows']}, grid={grid['total_m_tiles'] * cfg['block_m']} rows"
+        )
 
     lines: List[str] = [
         f"=== GEMM / MoE Roofline Analysis ({arch['name']} / {arch['sku']}, {arch['arch_family']}) ===",
@@ -69,6 +79,7 @@ def render_analysis(report: Dict[str, Any]) -> str:
             f"| CU_util={cm['cu_utilization'] * 100:.1f}%, rounds={cm['dispatch_rounds']}, "
             f"quant_eff={cm['wave_quantization_efficiency'] * 100:.1f}%"
         ),
+        *m_work,
         f"   K-Loop    : {wg['k_loop']['num_k_iters']} iters | useful stages={pipe['latency_hiding']['useful_num_stages']} | splitK_oh={wg['splitk']['estimated_overhead_us']:.2f} us | streamk_hint={wg['splitk']['streamk_recommended']}",
         f"3. Registers : MFMA {reg['mfma_shape']['m']}x{reg['mfma_shape']['n']}x{reg['mfma_shape']['k']} ({reg['mfma_shape']['cycles']} cyc) | {pw['vgprs_total']}V+{pw['agprs_acc']}A={pw['total_regs_unified']}/{reg['limits']['vgpr_pool_per_simd']} | max {reg['occupancy']['max_wgs_per_cu_by_regs']} WG/CU | d2lds={reg['uses_direct_to_lds']}",
         f"4. LDS       : mode={lds['bypass']['resolved_mode']} (req={lds['bypass']['requested_mode']}) | {lds_tag}={format_bytes(cap['per_wg_lds_bytes'])}/WG ({cap['lds_utilization_ratio'] * 100:.1f}% of {format_bytes(cap['lds_size_bytes'])}, max {cap['max_wgs_per_cu_by_lds']} WG/CU) | conflict={lds['banks']['bank_conflict_factor']}x, read_amp={lds['traffic_per_k_tile']['read_amplification']}x",
@@ -98,7 +109,7 @@ def render_optimization(result: Dict[str, Any]) -> str:
     )
     dtype_str = (
         f"A={s1['a_dtype']}, B={s1['b_dtype']} -> MFMA={s1['mfma_dtype']} -> out={s1['out_dtype']}"
-        if s1.get("is_mixed_precision") or s1["out_dtype"] != s1["mfma_dtype"]
+        if s1.get("scaled_mfma") or s1.get("is_mixed_precision") or s1["out_dtype"] != s1["mfma_dtype"]
         else f"dtype={s1['mfma_dtype']}"
     )
     lines: List[str] = [
